@@ -129,3 +129,39 @@ INVALID_MODEL_OUTPUT
 NOT_FOUND
 AMBIGUOUS_ENTITY
 PERMISSION_DENIED
+MAX_STEPS_EXCEEDED
+```
+
+## Pydantic 共享模型
+
+T02 起，以下结构由 `bioinsight.domain.models` 统一定义，业务模块不得重复声明：
+
+| 模型 | 关键字段 | 默认/约束 |
+|---|---|---|
+| `TaskState` | `session_id`、`task_id`、`user_intent`、`active_gene`、`species`、`pmids`、`selected_pmid`、`sequence_accession`、`artifacts`、`pending_clarification`、`step_count`、`status` | `species=human`、`step_count=0`、`status=created` |
+| `PlanStep` | `step_id`、`tool_name`、`arguments`、`description`、`depends_on`、`status` | `status=pending` |
+| `ToolError` | `code`、`message`、`retryable`、`suggestions` | `retryable` 由错误码自动推导 |
+| `ToolResult[T]` | `ok`、`data`、`error`、`source`、`retrieved_at` | 成功结果不得带 error，失败结果必须带 error |
+| `LiteratureArticle` | `pmid`、`title`、`journal`、`publication_date`、`doi`、`abstract`、`source_url` | PMID 必须为数字 |
+| `GeneRecord` | `gene_id`、`official_symbol`、`species`、`aliases`、`source_url` | `species=human` |
+| `SequenceArtifact` | `accession`、`sequence_type`、`species`、`length`、`artifact_path`、`source_url`、`checksum`、`retrieved_at` | 不包含完整序列正文 |
+
+所有领域模型均禁止未知字段，避免工具或 LLM 传入未声明数据。
+
+## 状态枚举
+
+```text
+TaskStatus: created | running | waiting_for_clarification | completed | failed | cancelled
+StepStatus: pending | running | completed | failed | skipped
+SequenceType: cdna | genomic | protein
+```
+
+## 工具基础协议
+
+`bioinsight.tools.base` 提供：
+
+- `ToolContext`：`trace_id`、可选 `session_id`/`task_id`、`step`；
+- `BaseTool[InputT, OutputT]`：包含 `name`、`description`、`input_model` 和异步 `run()`；
+- `ToolResult[T]`：从领域模型重导出，工具实现统一返回该结构。
+
+`SequenceArtifact` 只保存序列元数据和 artifact 路径。完整 FASTA/序列正文不得进入 `TaskState`、`ToolResult.data` 或 LLM 上下文。
