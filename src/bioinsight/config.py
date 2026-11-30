@@ -1,0 +1,54 @@
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_LOG_LEVELS = {"CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"}
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from environment variables and `.env`."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+        populate_by_name=True,
+    )
+
+    environment: str = Field(default="development", validation_alias="BIOINSIGHT_ENV")
+    log_level: str = "INFO"
+
+    llm_provider: str = "deepseek"
+    llm_base_url: str = Field(min_length=1)
+    llm_model: str = Field(min_length=1)
+    llm_api_key: SecretStr = Field(min_length=1)
+    llm_timeout_seconds: float = Field(default=60.0, gt=0)
+    llm_max_retries: int = Field(default=2, ge=0, le=10)
+
+    ncbi_api_key: SecretStr | None = None
+    ncbi_email: str = Field(min_length=1)
+    ncbi_tool: str = Field(default="bioinsight", min_length=1)
+
+    database_url: str = Field(default="sqlite:///./data/bioinsight.db", min_length=1)
+    artifact_dir: Path = Path("./data/artifacts")
+
+    agent_max_steps: int = Field(default=12, gt=0, le=100)
+    tool_max_retries: int = Field(default=2, ge=0, le=10)
+
+    @field_validator("log_level")
+    @classmethod
+    def normalize_log_level(cls, value: str) -> str:
+        normalized = value.upper()
+        if normalized not in _LOG_LEVELS:
+            raise ValueError(f"log level must be one of {sorted(_LOG_LEVELS)}")
+        return normalized
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return a process-wide settings instance."""
+
+    return Settings()  # type: ignore[call-arg]
