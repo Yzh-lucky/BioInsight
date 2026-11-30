@@ -184,18 +184,17 @@ python -m pytest tests/unit/test_environment.py -v
 - Create: `src/bioinsight/observability/logging.py`
 - Create: `tests/unit/test_config.py`
 - Create: `tests/unit/test_errors.py`
-- Create: `tests/unit/test_logging.py`
 - Modify: `.env.example`
 
 **主要工作：**
 
-- [x] 先写 `tests/unit/test_config.py`，覆盖必填配置缺失、默认值、`.env` 读取。
-- [x] 先写 `tests/unit/test_errors.py`，覆盖 `TIMEOUT`、`RATE_LIMITED`、`NOT_FOUND`、`INVALID_MODEL_OUTPUT` 等错误码和 `retryable` 属性。
-- [x] 运行测试确认失败。
-- [x] 使用 `pydantic-settings` 实现 `Settings`，包含 LLM、NCBI、数据库、artifact 和 Agent 限制配置。
-- [x] 在 `errors.py` 定义 `BioInsightError`、`ToolError` 和错误码枚举。
-- [x] 在 `observability/logging.py` 实现带 `trace_id`、`session_id` 和 `task_id` 的结构化日志配置。
-- [x] 运行测试确认通过。
+- [ ] 先写 `tests/unit/test_config.py`，覆盖必填配置缺失、默认值、`.env` 读取。
+- [ ] 先写 `tests/unit/test_errors.py`，覆盖 `TIMEOUT`、`RATE_LIMITED`、`NOT_FOUND`、`INVALID_MODEL_OUTPUT` 等错误码和 `retryable` 属性。
+- [ ] 运行测试确认失败。
+- [ ] 使用 `pydantic-settings` 实现 `Settings`，包含 LLM、NCBI、数据库、artifact 和 Agent 限制配置。
+- [ ] 在 `errors.py` 定义 `BioInsightError`、`ToolError` 和错误码枚举。
+- [ ] 在 `observability/logging.py` 实现带 `trace_id`、`session_id` 和 `task_id` 的结构化日志配置。
+- [ ] 运行测试确认通过。
 
 **验证命令：**
 
