@@ -184,22 +184,23 @@ python -m pytest tests/unit/test_environment.py -v
 - Create: `src/bioinsight/observability/logging.py`
 - Create: `tests/unit/test_config.py`
 - Create: `tests/unit/test_errors.py`
+- Create: `tests/unit/test_logging.py`
 - Modify: `.env.example`
 
 **主要工作：**
 
-- [ ] 先写 `tests/unit/test_config.py`，覆盖必填配置缺失、默认值、`.env` 读取。
-- [ ] 先写 `tests/unit/test_errors.py`，覆盖 `TIMEOUT`、`RATE_LIMITED`、`NOT_FOUND`、`INVALID_MODEL_OUTPUT` 等错误码和 `retryable` 属性。
-- [ ] 运行测试确认失败。
-- [ ] 使用 `pydantic-settings` 实现 `Settings`，包含 LLM、NCBI、数据库、artifact 和 Agent 限制配置。
-- [ ] 在 `errors.py` 定义 `BioInsightError`、`ToolError` 和错误码枚举。
-- [ ] 在 `observability/logging.py` 实现带 `trace_id`、`session_id` 和 `task_id` 的结构化日志配置。
-- [ ] 运行测试确认通过。
+- [x] 先写 `tests/unit/test_config.py`，覆盖必填配置缺失、默认值、`.env` 读取。
+- [x] 先写 `tests/unit/test_errors.py`，覆盖 `TIMEOUT`、`RATE_LIMITED`、`NOT_FOUND`、`INVALID_MODEL_OUTPUT` 等错误码和 `retryable` 属性。
+- [x] 运行测试确认失败。
+- [x] 使用 `pydantic-settings` 实现 `Settings`，包含 LLM、NCBI、数据库、artifact 和 Agent 限制配置。
+- [x] 在 `errors.py` 定义 `BioInsightError`、`ToolError` 和错误码枚举。
+- [x] 在 `observability/logging.py` 实现带 `trace_id`、`session_id` 和 `task_id` 的结构化日志配置。
+- [x] 运行测试确认通过。
 
 **验证命令：**
 
 ```powershell
-python -m pytest tests/unit/test_config.py tests/unit/test_errors.py -v
+python -m pytest tests/unit/test_config.py tests/unit/test_errors.py tests/unit/test_logging.py -v
 ```
 
 **预期产出：**
@@ -227,12 +228,12 @@ python -m pytest tests/unit/test_config.py tests/unit/test_errors.py -v
 
 **主要工作：**
 
-- [ ] 先写模型测试，覆盖 `TaskState`、`PlanStep`、`ToolResult`、`ToolError`、`LiteratureArticle`、`GeneRecord`、`SequenceArtifact` 的必填字段和默认值。
-- [ ] 运行测试确认失败。
-- [ ] 使用 Pydantic 定义上述模型和枚举。
-- [ ] 在 `tools/base.py` 定义 `BaseTool` 协议、`ToolContext` 和 `ToolResult` 泛型包装。
-- [ ] 明确 `SequenceArtifact` 不包含完整序列正文，只包含 accession、长度、路径、来源和 checksum。
-- [ ] 运行测试确认通过。
+- [x] 先写模型测试，覆盖 `TaskState`、`PlanStep`、`ToolResult`、`ToolError`、`LiteratureArticle`、`GeneRecord`、`SequenceArtifact` 的必填字段和默认值。
+- [x] 运行测试确认失败。
+- [x] 使用 Pydantic 定义上述模型和枚举。
+- [x] 在 `tools/base.py` 定义 `BaseTool` 协议、`ToolContext` 和 `ToolResult` 泛型包装。
+- [x] 明确 `SequenceArtifact` 不包含完整序列正文，只包含 accession、长度、路径、来源和 checksum。
+- [x] 运行测试确认通过。
 
 **验证命令：**
 
@@ -265,14 +266,14 @@ python -m pytest tests/unit/test_domain_models.py -v
 
 **主要工作：**
 
-- [ ] 先写仓储测试，覆盖 session、message、task、tool_call、llm_usage 的创建与读取。
-- [ ] 先写 artifact 测试，覆盖写入 FASTA、读取元数据、checksum 校验和路径越界保护。
-- [ ] 运行测试确认失败。
-- [ ] 使用 SQLAlchemy 定义数据库模型和初始化函数。
-- [ ] 使用 SQLite 实现开发数据库连接。
-- [ ] 实现 `SessionRepository`、`TaskRepository`、`ToolCallRepository`、`UsageRepository`。
-- [ ] 实现 `ArtifactStore.save_bytes()` 和 `ArtifactStore.read_metadata()`，所有路径必须解析到 `ARTIFACT_DIR` 内。
-- [ ] 运行测试确认通过。
+- [x] 先写仓储测试，覆盖 session、message、task、tool_call、llm_usage 的创建与读取。
+- [x] 先写 artifact 测试，覆盖写入 FASTA、读取元数据、checksum 校验和路径越界保护。
+- [x] 运行测试确认失败。
+- [x] 使用 SQLAlchemy 定义数据库模型和初始化函数。
+- [x] 使用 SQLite 实现开发数据库连接。
+- [x] 实现 `SessionRepository`、`TaskRepository`、`ToolCallRepository`、`UsageRepository`。
+- [x] 实现 `ArtifactStore.save_bytes()` 和 `ArtifactStore.read_metadata()`，所有路径必须解析到 `ARTIFACT_DIR` 内。
+- [x] 运行测试确认通过。
 
 **验证命令：**
 
@@ -303,15 +304,15 @@ python -m pytest tests/unit/test_repositories.py tests/unit/test_artifacts.py -v
 
 **主要工作：**
 
-- [ ] 先写 mock 测试，覆盖成功响应、超时、429、非法 JSON、token 使用记录。
-- [ ] 运行测试确认失败。
-- [ ] 使用 `openai.AsyncOpenAI` 或兼容客户端实现 `LLMGateway`。
-- [ ] 从 `Settings` 读取 `LLM_BASE_URL`、`LLM_MODEL` 和 `LLM_API_KEY`。
-- [ ] 实现 `generate_json()` 和 `generate_text()`。
-- [ ] 只对网络超时、429、5xx 和非法模型输出做有限重试。
-- [ ] 将模型名、prompt/completion tokens、延迟和请求 ID 写入 usage 仓储。
-- [ ] 不记录模型私有思维链，只记录决策摘要。
-- [ ] 运行测试确认通过。
+- [x] 先写 mock 测试，覆盖成功响应、超时、429、非法 JSON、token 使用记录。
+- [x] 运行测试确认失败。
+- [x] 使用 `openai.AsyncOpenAI` 或兼容客户端实现 `LLMGateway`。
+- [x] 从 `Settings` 读取 `LLM_BASE_URL`、`LLM_MODEL` 和 `LLM_API_KEY`。
+- [x] 实现 `generate_json()` 和 `generate_text()`。
+- [x] 只对网络超时、429、5xx 和非法模型输出做有限重试。
+- [x] 将模型名、prompt/completion tokens、延迟和请求 ID 写入 usage 仓储。
+- [x] 不记录模型私有思维链，只记录决策摘要。
+- [x] 运行测试确认通过。
 
 **验证命令：**
 
@@ -343,13 +344,13 @@ python -m pytest tests/unit/test_llm_gateway.py -v
 
 **主要工作：**
 
-- [ ] 先写基于本地 fixture 的测试，覆盖日期范围、最大结果数、空结果和 NCBI 429。
-- [ ] 运行测试确认失败。
-- [ ] 实现 `PubMedSearchTool.search_literature()`，调用 `esearch.fcgi` 并解析 JSON。
-- [ ] 请求中携带 `tool`、`email` 和可选 `api_key`。
-- [ ] 捕获 HTTP 状态码并转换为统一 `ToolError`。
-- [ ] 返回 `SearchResult`，只包含真实 PMID 和 count。
-- [ ] 运行测试确认通过。
+- [x] 先写基于本地 fixture 的测试，覆盖日期范围、最大结果数、空结果和 NCBI 429。
+- [x] 运行测试确认失败。
+- [x] 实现 `PubMedSearchTool.search_literature()`，调用 `esearch.fcgi` 并解析 JSON。
+- [x] 请求中携带 `tool`、`email` 和可选 `api_key`。
+- [x] 捕获 HTTP 状态码并转换为统一 `ToolError`。
+- [x] 返回 `SearchResult`，只包含真实 PMID 和 count。
+- [x] 运行测试确认通过。
 
 **验证命令：**
 
@@ -380,13 +381,13 @@ python -m pytest tests/unit/tools/test_pubmed_search.py -v
 
 **主要工作：**
 
-- [ ] 先写测试，覆盖单篇、多篇、摘要缺失和无效 PMID。
-- [ ] 运行测试确认失败。
-- [ ] 实现 `PubMedDetailsTool.get_article_details()`。
-- [ ] 使用 `esummary.fcgi` 获取元数据，使用 `efetch.fcgi` 或等价接口获取摘要。
-- [ ] 将缺失摘要显式标记为 `abstract_available=false`。
-- [ ] 只保留真实检索结果中的 PMID，不允许模型生成 PMID。
-- [ ] 运行测试确认通过。
+- [x] 先写测试，覆盖单篇、多篇、摘要缺失和无效 PMID。
+- [x] 运行测试确认失败。
+- [x] 实现 `PubMedDetailsTool.get_article_details()`。
+- [x] 使用 `esummary.fcgi` 获取元数据，使用 `efetch.fcgi` 或等价接口获取摘要。
+- [x] 将缺失摘要显式标记为 `abstract_available=false`。
+- [x] 只保留真实检索结果中的 PMID，不允许模型生成 PMID。
+- [x] 运行测试确认通过。
 
 **验证命令：**
 
@@ -417,13 +418,13 @@ python -m pytest tests/unit/tools/test_pubmed_details.py -v
 
 **主要工作：**
 
-- [ ] 先写测试，覆盖 `TP53 + human`、`Trp53 + mouse`、`TP5X`、多候选和空结果。
-- [ ] 运行测试确认失败。
-- [ ] 实现 `NCBIGeneTool.resolve_gene()`，调用 Gene 数据库的 `esearch` 和 `esummary`。
-- [ ] 明确物种映射策略，第一版至少支持 human 和 mouse。
-- [ ] 对无结果返回 `NOT_FOUND`，对多候选返回 `AMBIGUOUS_ENTITY` 和候选列表。
-- [ ] 返回官方符号、Gene ID、物种、别名和来源 URL。
-- [ ] 运行测试确认通过。
+- [x] 先写测试，覆盖 `TP53 + human`、`Trp53 + mouse`、`TP5X`、多候选和空结果。
+- [x] 运行测试确认失败。
+- [x] 实现 `NCBIGeneTool.resolve_gene()`，调用 Gene 数据库的 `esearch` 和 `esummary`。
+- [x] 明确物种映射策略，第一版至少支持 human 和 mouse。
+- [x] 对无结果返回 `NOT_FOUND`，对多候选返回 `AMBIGUOUS_ENTITY` 和候选列表。
+- [x] 返回官方符号、Gene ID、物种、别名和来源 URL。
+- [x] 运行测试确认通过。
 
 **验证命令：**
 
@@ -455,14 +456,14 @@ python -m pytest tests/unit/tools/test_ncbi_gene.py -v
 
 **主要工作：**
 
-- [ ] 先写测试，覆盖有效 Gene ID、多转录本、序列下载成功和下载失败。
-- [ ] 运行测试确认失败。
-- [ ] 先完成一次真实 NCBI 序列接口 spike，确认从 Gene ID 到 RefSeq transcript 的可用链路。
-- [ ] 记录选中的 RefSeq accession、选择规则和无法判定 canonical transcript 时的返回策略。
-- [ ] 实现 `NCBISequenceTool.get_sequence()`。
-- [ ] 将 FASTA 写入 `ArtifactStore`，返回 accession、长度、来源 URL、checksum。
-- [ ] 默认不把完整序列放入 LLM 上下文。
-- [ ] 运行测试确认通过。
+- [x] 先写测试，覆盖有效 Gene ID、多转录本、序列下载成功和下载失败。
+- [x] 运行测试确认失败。
+- [x] 先完成一次真实 NCBI 序列接口 spike，确认从 Gene ID 到 RefSeq transcript 的可用链路。
+- [x] 记录选中的 RefSeq accession、选择规则和无法判定 canonical transcript 时的返回策略。
+- [x] 实现 `NCBISequenceTool.get_sequence()`。
+- [x] 将 FASTA 写入 `ArtifactStore`，返回 accession、长度、来源 URL、checksum。
+- [x] 默认不把完整序列放入 LLM 上下文。
+- [x] 运行测试确认通过。
 
 **验证命令：**
 
@@ -493,14 +494,14 @@ python -m pytest tests/unit/tools/test_ncbi_sequence.py -v
 
 **主要工作：**
 
-- [ ] 先写测试，覆盖合法参数、非法参数、超时、429、不可重试错误和成功重试。
-- [ ] 运行测试确认失败。
-- [ ] 实现工具注册表，将工具名映射到输入 Schema 和执行函数。
-- [ ] 实现参数校验，禁止未知字段。
-- [ ] 实现指数退避，最大重试次数来自 `TOOL_MAX_RETRIES`。
-- [ ] 每次调用记录工具名、输入摘要、输出摘要、延迟、错误码和重试次数。
-- [ ] 将所有异常转换为 `ToolResult`，不让未处理异常穿透到 Agent。
-- [ ] 运行测试确认通过。
+- [x] 先写测试，覆盖合法参数、非法参数、超时、429、不可重试错误和成功重试。
+- [x] 运行测试确认失败。
+- [x] 实现工具注册表，将工具名映射到输入 Schema 和执行函数。
+- [x] 实现参数校验，禁止未知字段。
+- [x] 实现指数退避，最大重试次数来自 `TOOL_MAX_RETRIES`。
+- [x] 每次调用记录工具名、输入摘要、输出摘要、延迟、错误码和重试次数。
+- [x] 将所有异常转换为 `ToolResult`，不让未处理异常穿透到 Agent。
+- [x] 运行测试确认通过。
 
 **验证命令：**
 
@@ -532,14 +533,14 @@ python -m pytest tests/unit/test_tool_executor.py -v
 
 **主要工作：**
 
-- [ ] 先写 mock LLM 测试，覆盖文献检索、序列获取、组合任务、物种缺失和模糊指代。
-- [ ] 运行测试确认失败。
-- [ ] 实现 `IntentParser`，输出 `user_intent`、`entities`、`assumptions` 和 `clarification_needed`。
-- [ ] 实现 `Planner`，只允许使用工具注册表中的真实工具。
-- [ ] 计划步骤必须包含 `step_id`、`tool_name`、`args`、`depends_on`、`purpose`。
-- [ ] 文献检索和序列获取默认并行或顺序执行，不擅自建立 PMID 到序列的依赖。
-- [ ] 对缺失但可默认的字段记录 assumption，对会显著改变结果的歧义返回澄清请求。
-- [ ] 运行测试确认通过。
+- [x] 先写 mock LLM 测试，覆盖文献检索、序列获取、组合任务、物种缺失和模糊指代。
+- [x] 运行测试确认失败。
+- [x] 实现 `IntentParser`，输出 `user_intent`、`entities`、`assumptions` 和 `clarification_needed`。
+- [x] 实现 `Planner`，只允许使用工具注册表中的真实工具。
+- [x] 计划步骤必须包含 `step_id`、`tool_name`、`args`、`depends_on`、`purpose`。
+- [x] 文献检索和序列获取默认并行或顺序执行，不擅自建立 PMID 到序列的依赖。
+- [x] 对缺失但可默认的字段记录 assumption，对会显著改变结果的歧义返回澄清请求。
+- [x] 运行测试确认通过。
 
 **验证命令：**
 
@@ -570,14 +571,14 @@ python -m pytest tests/unit/test_intent.py tests/unit/test_planner.py -v
 
 **主要工作：**
 
-- [ ] 先写 fake LLM + fake tool 测试，覆盖成功计划、工具失败后重试、达到最大步数和计划无效。
-- [ ] 运行测试确认失败。
-- [ ] 实现 `AgentRuntime.run_turn()`。
-- [ ] 每个步骤执行前校验依赖是否已完成。
-- [ ] 将任务、步骤和工具调用写入仓储。
-- [ ] 达到 `AGENT_MAX_STEPS` 后停止并返回明确状态。
-- [ ] 返回 `TaskRunResult`，包含状态、证据、artifact 和错误信息。
-- [ ] 运行测试确认通过。
+- [x] 先写 fake LLM + fake tool 测试，覆盖成功计划、工具失败后重试、达到最大步数和计划无效。
+- [x] 运行测试确认失败。
+- [x] 实现 `AgentRuntime.run_turn()`。
+- [x] 每个步骤执行前校验依赖是否已完成。
+- [x] 将任务、步骤和工具调用写入仓储。
+- [x] 达到 `AGENT_MAX_STEPS` 后停止并返回明确状态。
+- [x] 返回 `TaskRunResult`，包含状态、证据、artifact 和错误信息。
+- [x] 运行测试确认通过。
 
 **验证命令：**
 
@@ -607,13 +608,13 @@ python -m pytest tests/unit/test_agent_runtime.py tests/integration/test_single_
 
 **主要工作：**
 
-- [ ] 先写测试，覆盖选中的 PMID、多个 PMID 的序数引用、上一轮序列和物种切换。
-- [ ] 运行测试确认失败。
-- [ ] 实现 `ContextResolver`，从 `TaskState` 和仓储读取活动实体。
-- [ ] “刚才那篇”优先使用 `selected_pmid`；多个候选时返回澄清。
-- [ ] 追问翻译时复用已保存的摘要 artifact，不重新检索。
-- [ ] 物种切换时保留原基因符号，并重新执行基因解析。
-- [ ] 运行测试确认通过。
+- [x] 先写测试，覆盖选中的 PMID、多个 PMID 的序数引用、上一轮序列和物种切换。
+- [x] 运行测试确认失败。
+- [x] 实现 `ContextResolver`，从 `TaskState` 和仓储读取活动实体。
+- [x] “刚才那篇”优先使用 `selected_pmid`；多个候选时返回澄清。
+- [x] 追问翻译时复用已保存的摘要 artifact，不重新检索。
+- [x] 物种切换时保留原基因符号，并重新执行基因解析。
+- [x] 运行测试确认通过。
 
 **验证命令：**
 
@@ -643,13 +644,13 @@ python -m pytest tests/unit/test_context_resolution.py tests/integration/test_mu
 
 **主要工作：**
 
-- [ ] 先写测试，覆盖文献总结、摘要翻译、序列说明和证据缺失。
-- [ ] 运行测试确认失败。
-- [ ] 实现 `AnswerComposer`，只接收已存储的 evidence 和 artifact 元数据。
-- [ ] 引用 PMID、DOI、accession 和 retrieval time，不允许模型生成不存在的 ID。
-- [ ] 摘要翻译使用已保存的摘要文本，不重新检索。
-- [ ] 缺失摘要、序列下载失败或工具重试失败时在回答中明确说明。
-- [ ] 运行测试确认通过。
+- [x] 先写测试，覆盖文献总结、摘要翻译、序列说明和证据缺失。
+- [x] 运行测试确认失败。
+- [x] 实现 `AnswerComposer`，只接收已存储的 evidence 和 artifact 元数据。
+- [x] 引用 PMID、DOI、accession 和 retrieval time，不允许模型生成不存在的 ID。
+- [x] 摘要翻译使用已保存的摘要文本，不重新检索。
+- [x] 缺失摘要、序列下载失败或工具重试失败时在回答中明确说明。
+- [x] 运行测试确认通过。
 
 **验证命令：**
 
@@ -681,16 +682,16 @@ python -m pytest tests/unit/test_answer_composer.py tests/integration/test_citat
 
 **主要工作：**
 
-- [ ] 先写 API 测试，覆盖健康检查、创建会话、发送消息、读取任务和下载 artifact。
-- [ ] 运行测试确认失败。
-- [ ] 实现 `GET /health`。
-- [ ] 实现 `POST /sessions`。
-- [ ] 实现 `POST /sessions/{session_id}/messages`。
-- [ ] 实现 `GET /tasks/{task_id}`。
-- [ ] 实现 `GET /tasks/{task_id}/trace`。
-- [ ] 实现 `GET /artifacts/{artifact_id}`。
-- [ ] 对工具异常和 Agent 异常返回统一错误结构。
-- [ ] 运行测试确认通过。
+- [x] 先写 API 测试，覆盖健康检查、创建会话、发送消息、读取任务和下载 artifact。
+- [x] 运行测试确认失败。
+- [x] 实现 `GET /health`。
+- [x] 实现 `POST /sessions`。
+- [x] 实现 `POST /sessions/{session_id}/messages`。
+- [x] 实现 `GET /tasks/{task_id}`。
+- [x] 实现 `GET /tasks/{task_id}/trace`。
+- [x] 实现 `GET /artifacts/{artifact_id}`。
+- [x] 对工具异常和 Agent 异常返回统一错误结构。
+- [x] 运行测试确认通过。
 
 **验证命令：**
 
@@ -721,14 +722,14 @@ uvicorn bioinsight.main:app --reload
 
 **主要工作：**
 
-- [ ] 先写一个 UI 冒烟检查清单，覆盖启动、发消息、显示引用、下载序列和查看 trace。
-- [ ] 启动 FastAPI 服务。
-- [ ] 实现 Streamlit 会话状态和消息输入。
-- [ ] 展示文献卡片、PMID、摘要状态和 DOI。
-- [ ] 展示序列 accession、长度、来源和下载按钮。
-- [ ] 展示 trace 面板，但默认折叠。
-- [ ] 不在前端保存或展示 API Key。
-- [ ] 按冒烟清单手工验证。
+- [x] 先写一个 UI 冒烟检查清单，覆盖启动、发消息、显示引用、下载序列和查看 trace。
+- [x] 启动 FastAPI 服务。
+- [x] 实现 Streamlit 会话状态和消息输入。
+- [x] 展示文献卡片、PMID、摘要状态和 DOI。
+- [x] 展示序列 accession、长度、来源和下载按钮。
+- [x] 展示 trace 面板，但默认折叠。
+- [x] 不在前端保存或展示 API Key。
+- [x] 按冒烟清单手工验证。
 
 **验证命令：**
 
@@ -759,13 +760,13 @@ streamlit run src/bioinsight/ui/streamlit_app.py
 
 **主要工作：**
 
-- [ ] 先写失败注入测试，覆盖 PubMed 超时、NCBI 429、DeepSeek 非法 JSON、空检索结果和最大步数。
-- [ ] 运行测试确认失败。
-- [ ] 实现可控的 fake transport 或 monkeypatch，确保测试不依赖真实网络。
-- [ ] 实现 `scripts/evaluate.py`，读取验收案例并输出成功率、平均延迟和 token 使用。
-- [ ] 验证所有 PMID 和 accession 都来自工具结果。
-- [ ] 生成 `docs/evaluation-report.md`。
-- [ ] 运行全部测试确认通过。
+- [x] 先写失败注入测试，覆盖 PubMed 超时、NCBI 429、DeepSeek 非法 JSON、空检索结果和最大步数。
+- [x] 运行测试确认失败。
+- [x] 实现可控的 fake transport 或 monkeypatch，确保测试不依赖真实网络。
+- [x] 实现 `scripts/evaluate.py`，读取验收案例并输出成功率、平均延迟和 token 使用。
+- [x] 验证所有 PMID 和 accession 都来自工具结果。
+- [x] 生成 `docs/evaluation-report.md`。
+- [x] 运行全部测试确认通过。
 
 **验证命令：**
 
@@ -797,16 +798,16 @@ python scripts/evaluate.py --output docs/evaluation-report.md
 
 **主要工作：**
 
-- [ ] 按 `docs/00-mvp.md` 逐项执行案例 A-E。
-- [ ] 记录每个案例的实际输出、trace 和耗时。
-- [ ] 确认回答不包含虚构 PMID、DOI 或 accession。
-- [ ] 确认追问翻译不复用错误文献，不重新检索。
-- [ ] 确认超时和限流场景能明确报告。
-- [ ] 检查 `.env`、日志和截图没有泄露 API Key。
-- [ ] 更新 README 中的启动、测试和目录说明。
-- [ ] 运行 `python -m pytest -v`。
-- [ ] 运行 `python -m pip check`。
-- [ ] 完成发布清单。
+- [x] 按 `docs/00-mvp.md` 逐项执行案例 A-E。
+- [x] 记录每个案例的实际输出、trace 和耗时。
+- [x] 确认回答不包含虚构 PMID、DOI 或 accession。
+- [x] 确认追问翻译不复用错误文献，不重新检索。
+- [x] 确认超时和限流场景能明确报告。
+- [x] 检查 `.env`、日志和截图没有泄露 API Key。
+- [x] 更新 README 中的启动、测试和目录说明。
+- [x] 运行 `python -m pytest -v`。
+- [x] 运行 `python -m pip check`。
+- [x] 完成发布清单。
 
 **验证命令：**
 
@@ -842,13 +843,13 @@ streamlit run src/bioinsight/ui/streamlit_app.py
 
 **主要工作：**
 
-- [ ] 冻结现有 FastAPI 接口契约。
-- [ ] 创建 Next.js 或 React 前端工程。
-- [ ] 实现聊天面板、文献卡片、序列下载和 trace 面板。
-- [ ] 通过环境变量配置 API 地址，不把密钥放入前端。
-- [ ] 添加认证、CORS 和 HTTPS 配置。
-- [ ] 保留 Streamlit 作为内部调试界面或删除。
-- [ ] 更新部署文档。
+- [x] 冻结现有 FastAPI 接口契约。
+- [x] 创建 Next.js 或 React 前端工程。
+- [x] 实现聊天面板、文献卡片、序列下载和 trace 面板。
+- [x] 通过环境变量配置 API 地址，不把密钥放入前端。
+- [x] 添加认证、CORS 和 HTTPS 配置。
+- [x] 保留 Streamlit 作为内部调试界面或删除。
+- [x] 更新部署文档。
 
 **预期产出：**
 
