@@ -533,14 +533,14 @@ python -m pytest tests/unit/test_tool_executor.py -v
 
 **主要工作：**
 
-- [ ] 先写 mock LLM 测试，覆盖文献检索、序列获取、组合任务、物种缺失和模糊指代。
-- [ ] 运行测试确认失败。
-- [ ] 实现 `IntentParser`，输出 `user_intent`、`entities`、`assumptions` 和 `clarification_needed`。
-- [ ] 实现 `Planner`，只允许使用工具注册表中的真实工具。
-- [ ] 计划步骤必须包含 `step_id`、`tool_name`、`args`、`depends_on`、`purpose`。
-- [ ] 文献检索和序列获取默认并行或顺序执行，不擅自建立 PMID 到序列的依赖。
-- [ ] 对缺失但可默认的字段记录 assumption，对会显著改变结果的歧义返回澄清请求。
-- [ ] 运行测试确认通过。
+- [x] 先写 mock LLM 测试，覆盖文献检索、序列获取、组合任务、物种缺失和模糊指代。
+- [x] 运行测试确认失败。
+- [x] 实现 `IntentParser`，输出 `user_intent`、`entities`、`assumptions` 和 `clarification_needed`。
+- [x] 实现 `Planner`，只允许使用工具注册表中的真实工具。
+- [x] 计划步骤必须包含 `step_id`、`tool_name`、`args`、`depends_on`、`purpose`。
+- [x] 文献检索和序列获取默认并行或顺序执行，不擅自建立 PMID 到序列的依赖。
+- [x] 对缺失但可默认的字段记录 assumption，对会显著改变结果的歧义返回澄清请求。
+- [x] 运行测试确认通过。
 
 **验证命令：**
 
