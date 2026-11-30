@@ -644,13 +644,13 @@ python -m pytest tests/unit/test_context_resolution.py tests/integration/test_mu
 
 **主要工作：**
 
-- [ ] 先写测试，覆盖文献总结、摘要翻译、序列说明和证据缺失。
-- [ ] 运行测试确认失败。
-- [ ] 实现 `AnswerComposer`，只接收已存储的 evidence 和 artifact 元数据。
-- [ ] 引用 PMID、DOI、accession 和 retrieval time，不允许模型生成不存在的 ID。
-- [ ] 摘要翻译使用已保存的摘要文本，不重新检索。
-- [ ] 缺失摘要、序列下载失败或工具重试失败时在回答中明确说明。
-- [ ] 运行测试确认通过。
+- [x] 先写测试，覆盖文献总结、摘要翻译、序列说明和证据缺失。
+- [x] 运行测试确认失败。
+- [x] 实现 `AnswerComposer`，只接收已存储的 evidence 和 artifact 元数据。
+- [x] 引用 PMID、DOI、accession 和 retrieval time，不允许模型生成不存在的 ID。
+- [x] 摘要翻译使用已保存的摘要文本，不重新检索。
+- [x] 缺失摘要、序列下载失败或工具重试失败时在回答中明确说明。
+- [x] 运行测试确认通过。
 
 **验证命令：**
 
