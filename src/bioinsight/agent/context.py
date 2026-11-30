@@ -3,7 +3,7 @@ from typing import Any, Literal
 
 from pydantic import Field
 
-from bioinsight.agent.intent import ParsedIntent
+from bioinsight.agent.intent import ParsedIntent, UserIntent
 from bioinsight.domain.models import (
     DomainModel,
     EvidenceRecord,
@@ -57,6 +57,7 @@ class ContextResolution(DomainModel):
     reused_evidence: list[EvidenceRecord] = Field(default_factory=list)
     gene_symbol: str | None = None
     species: Literal["human", "mouse"] | None = None
+    intent_override: UserIntent | None = None
     clarification_needed: str | None = None
 
 
@@ -109,6 +110,7 @@ class ContextResolver:
                 previous_state=previous,
                 gene_symbol=previous.active_gene,
                 species=switched_species,
+                intent_override="sequence_retrieval",
             )
 
         if _SEQUENCE_REFERENCE_PATTERN.search(user_message):
@@ -209,9 +211,11 @@ class ContextResolver:
         ):
             clarification = None
 
+        user_intent = resolution.intent_override or intent.user_intent
         entities = intent.entities.model_copy(update=entity_updates)
         return intent.model_copy(
             update={
+                "user_intent": user_intent,
                 "entities": entities,
                 "assumptions": assumptions,
                 "clarification_needed": clarification,

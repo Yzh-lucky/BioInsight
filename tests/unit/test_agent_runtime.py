@@ -14,7 +14,7 @@ from bioinsight.agent.state import TaskRunResult
 from bioinsight.config import Settings
 from bioinsight.core.errors import ErrorCode
 from bioinsight.domain.enums import StepStatus, TaskStatus
-from bioinsight.domain.models import SequenceArtifact, ToolError, ToolResult
+from bioinsight.domain.models import GeneRecord, SequenceArtifact, ToolError, ToolResult
 from bioinsight.llm.schemas import LLMMessage, LLMResult, TokenUsage
 from bioinsight.storage.db import init_db
 from bioinsight.storage.repositories import (
@@ -31,8 +31,20 @@ class SearchInput(BaseModel):
     query: str
 
 
+class DetailsInput(BaseModel):
+    pmids: list[str]
+
+
+class GeneInput(BaseModel):
+    gene_symbol: str
+    species: str = "human"
+
+
 class SequenceInput(BaseModel):
     gene_id: str
+    species: str = "human"
+    sequence_type: str = "cdna"
+    format: str = "fasta"
 
 
 class FakeGateway:
@@ -72,14 +84,16 @@ class ScriptedTool:
         self.input_model = input_model
         self.results = list(results)
         self.calls = 0
+        self.received_arguments: list[BaseModel] = []
 
     async def run(
         self,
         arguments: BaseModel,
         context: ToolContext,
     ) -> ToolResult[Any]:
-        del arguments, context
+        del context
         self.calls += 1
+        self.received_arguments.append(arguments)
         return self.results.pop(0)
 
 
@@ -391,6 +405,138 @@ async def test_run_turn_rejects_plan_with_unregistered_tool(db_session: Session)
     assert state is not None
     assert state.status is TaskStatus.FAILED
     assert state.steps == []
+
+
+@pytest.mark.asyncio
+async def test_runtime_resolves_dependency_output_placeholders(db_session: Session) -> None:
+    gateway = FakeGateway(
+        [
+            intent_payload(user_intent="sequence_retrieval"),
+            {
+                "steps": [
+                    {
+                        "step_id": "lookup",
+                        "tool_name": "resolve_gene",
+                        "args": {"gene_symbol": "TP53", "species": "human"},
+                        "depends_on": [],
+                        "purpose": "Resolve TP53.",
+                    },
+                    {
+                        "step_id": "fetch",
+                        "tool_name": "get_sequence",
+                        "args": {
+                            "gene_id": "$lookup.gene_id",
+                            "species": "human",
+                            "sequence_type": "cdna",
+                            "format": "fasta",
+                        },
+                        "depends_on": ["lookup"],
+                        "purpose": "Fetch the resolved gene sequence.",
+                    },
+                ]
+            },
+        ]
+    )
+    gene_tool = ScriptedTool(
+        name="resolve_gene",
+        input_model=GeneInput,
+        results=[
+            success(
+                GeneRecord(
+                    gene_id="7157",
+                    official_symbol="TP53",
+                    species="human",
+                    source_url="https://example.test/gene/7157",
+                ),
+                source="NCBI",
+            )
+        ],
+    )
+    sequence_tool = ScriptedTool(
+        name="get_sequence",
+        input_model=SequenceInput,
+        results=[success({"fetched": True}, source="NCBI")],
+    )
+    runtime = runtime_for(
+        db_session,
+        settings(),
+        gateway,
+        [gene_tool, sequence_tool],
+    )
+
+    result = await runtime.run_turn(
+        session_id="session-1",
+        task_id="task-placeholder",
+        user_message="Fetch TP53 sequence.",
+        trace_id="trace-placeholder",
+    )
+
+    assert result.status is TaskStatus.COMPLETED
+    assert len(sequence_tool.received_arguments) == 1
+    sequence_arguments = sequence_tool.received_arguments[0]
+    assert isinstance(sequence_arguments, SequenceInput)
+    assert sequence_arguments.gene_id == "7157"
+
+
+@pytest.mark.asyncio
+async def test_runtime_converts_empty_upstream_output_to_not_found(db_session: Session) -> None:
+    gateway = FakeGateway(
+        [
+            intent_payload(),
+            {
+                "steps": [
+                    {
+                        "step_id": "search",
+                        "tool_name": "search_literature",
+                        "args": {"query": "TP5X"},
+                        "depends_on": [],
+                        "purpose": "Search PubMed.",
+                    },
+                    {
+                        "step_id": "details",
+                        "tool_name": "get_article_details",
+                        "args": {"pmids": "$search.pmids"},
+                        "depends_on": ["search"],
+                        "purpose": "Load article details.",
+                    },
+                ]
+            },
+        ]
+    )
+    search_tool = ScriptedTool(
+        name="search_literature",
+        input_model=SearchInput,
+        results=[success(SearchResult(pmids=[], count=0), source="PubMed")],
+    )
+    details_tool = ScriptedTool(
+        name="get_article_details",
+        input_model=DetailsInput,
+        results=[success({"unused": True}, source="PubMed")],
+    )
+    runtime = runtime_for(
+        db_session,
+        settings(),
+        gateway,
+        [search_tool, details_tool],
+    )
+
+    result = await runtime.run_turn(
+        session_id="session-1",
+        task_id="task-empty-upstream",
+        user_message="Find TP5X literature.",
+        trace_id="trace-empty-upstream",
+    )
+
+    assert result.status is TaskStatus.FAILED
+    assert result.errors[0].code is ErrorCode.NOT_FOUND
+    assert "empty" in result.errors[0].message
+    assert details_tool.received_arguments == []
+    state = TaskRepository(db_session).get_state("task-empty-upstream")
+    assert state is not None
+    assert [step.status for step in state.steps] == [
+        StepStatus.COMPLETED,
+        StepStatus.SKIPPED,
+    ]
 
 
 @pytest.mark.asyncio

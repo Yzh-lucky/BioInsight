@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from bioinsight.agent.context import ContextResolver
+from bioinsight.agent.intent import IntentEntities, ParsedIntent
 from bioinsight.domain.models import (
     EvidenceRecord,
     LiteratureArticle,
@@ -176,3 +177,22 @@ def test_species_switch_preserves_previous_gene_symbol(db_session: Session) -> N
     assert resolution.species == "mouse"
     assert "TP53" in resolution.rewritten_message
     assert "mouse" in resolution.rewritten_message
+def test_species_switch_merges_as_sequence_retrieval(db_session: Session) -> None:
+    save_state(db_session, active_gene="TP53", species="human")
+    resolution = resolver(db_session).resolve(
+        session_id="session-1",
+        task_id="task-next",
+        user_message="换成小鼠的同源基因再查一下。",
+    )
+    intent = ParsedIntent(
+        user_intent="literature_search",
+        entities=IntentEntities(species="mouse", literature_query="TP53 mouse"),
+        assumptions=[],
+        clarification_needed=None,
+    )
+
+    merged = ContextResolver.merge_intent(intent, resolution)
+
+    assert merged.user_intent == "sequence_retrieval"
+    assert merged.entities.gene_symbol == "TP53"
+    assert merged.entities.species == "mouse"

@@ -1,3 +1,4 @@
+import re
 from collections.abc import Callable
 from typing import Any
 from uuid import uuid4
@@ -28,6 +29,11 @@ from bioinsight.tools.executor import ToolExecutor
 from bioinsight.tools.registry import ToolRegistry
 
 logger = get_logger(__name__)
+_OUTPUT_REFERENCE_PATTERN = re.compile(r"^\$\{?([A-Za-z0-9_-]+)\.([A-Za-z0-9_.-]+)\}?$")
+
+
+class _EmptyDependencyOutput(Exception):
+    pass
 
 
 class AgentRuntime:
@@ -225,6 +231,7 @@ class AgentRuntime:
         trace_id: str,
     ) -> TaskRunResult:
         evidence: list[EvidenceItem] = []
+        step_outputs: dict[str, Any] = {}
         dependency_problem = self._validate_plan_dependencies(task.steps)
         if dependency_problem is not None:
             self._skip_pending_from(task, 0)
@@ -260,11 +267,34 @@ class AgentRuntime:
                 )
                 return self._finish_failure(task, issue, evidence=evidence)
 
+            try:
+                resolved_arguments = self._resolve_arguments(step.arguments, step_outputs)
+                empty_reference = self._first_empty_reference(step.arguments, step_outputs)
+                if empty_reference is not None:
+                    raise _EmptyDependencyOutput(empty_reference)
+            except _EmptyDependencyOutput as exc:
+                self._skip_pending_from(task, index)
+                issue = RuntimeIssue(
+                    code=ErrorCode.NOT_FOUND,
+                    message=f"upstream tool returned empty output for {exc}",
+                    step_id=step.step_id,
+                )
+                return self._finish_failure(task, issue, evidence=evidence)
+            except ValueError as exc:
+                step.status = StepStatus.FAILED
+                self._skip_pending_from(task, index + 1)
+                issue = RuntimeIssue(
+                    code=ErrorCode.INVALID_MODEL_OUTPUT,
+                    message=str(exc),
+                    step_id=step.step_id,
+                )
+                return self._finish_failure(task, issue, evidence=evidence)
+
             step.status = StepStatus.RUNNING
             self.task_repository.save(task)
             result = await self.executor.execute(
                 step.tool_name,
-                step.arguments,
+                resolved_arguments,
                 ToolContext(
                     trace_id=trace_id,
                     session_id=task.session_id,
@@ -281,6 +311,7 @@ class AgentRuntime:
                 return self._finish_failure(task, issue, evidence=evidence)
 
             step.status = StepStatus.COMPLETED
+            step_outputs[step.step_id] = result.data
             evidence.extend(self._capture_success(task, step, result))
             self.task_repository.save(task)
 
@@ -294,6 +325,63 @@ class AgentRuntime:
             artifacts=task.artifacts,
             steps_executed=task.step_count,
         )
+
+    @classmethod
+    def _first_empty_reference(cls, value: Any, step_outputs: dict[str, Any]) -> str | None:
+        if isinstance(value, dict):
+            for item in value.values():
+                result = cls._first_empty_reference(item, step_outputs)
+                if result is not None:
+                    return result
+            return None
+        if isinstance(value, list):
+            for item in value:
+                result = cls._first_empty_reference(item, step_outputs)
+                if result is not None:
+                    return result
+            return None
+        if not isinstance(value, str) or _OUTPUT_REFERENCE_PATTERN.fullmatch(value) is None:
+            return None
+        resolved = cls._resolve_arguments(value, step_outputs)
+        if resolved is None or resolved == "" or resolved == []:
+            return value
+        return None
+
+    @classmethod
+    def _resolve_arguments(cls, value: Any, step_outputs: dict[str, Any]) -> Any:
+        if isinstance(value, dict):
+            return {
+                key: cls._resolve_arguments(item, step_outputs)
+                for key, item in value.items()
+            }
+        if isinstance(value, list):
+            return [cls._resolve_arguments(item, step_outputs) for item in value]
+        if not isinstance(value, str):
+            return value
+
+        match = _OUTPUT_REFERENCE_PATTERN.fullmatch(value)
+        if match is None:
+            return value
+        step_id, field_path = match.groups()
+        if step_id not in step_outputs:
+            raise ValueError(f"unresolved output reference: {value}")
+        current = step_outputs[step_id]
+        for part in field_path.split("."):
+            if isinstance(current, BaseModel):
+                current = current.model_dump(mode="python")
+            if isinstance(current, dict):
+                if part not in current:
+                    raise ValueError(f"unresolved output reference: {value}")
+                current = current[part]
+                continue
+            if isinstance(current, (list, tuple)) and part.isdigit():
+                index = int(part)
+                if index >= len(current):
+                    raise ValueError(f"unresolved output reference: {value}")
+                current = current[index]
+                continue
+            raise ValueError(f"unresolved output reference: {value}")
+        return current
 
     def _capture_success(
         self,

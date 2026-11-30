@@ -798,16 +798,16 @@ python scripts/evaluate.py --output docs/evaluation-report.md
 
 **主要工作：**
 
-- [ ] 按 `docs/00-mvp.md` 逐项执行案例 A-E。
-- [ ] 记录每个案例的实际输出、trace 和耗时。
-- [ ] 确认回答不包含虚构 PMID、DOI 或 accession。
-- [ ] 确认追问翻译不复用错误文献，不重新检索。
-- [ ] 确认超时和限流场景能明确报告。
-- [ ] 检查 `.env`、日志和截图没有泄露 API Key。
-- [ ] 更新 README 中的启动、测试和目录说明。
-- [ ] 运行 `python -m pytest -v`。
-- [ ] 运行 `python -m pip check`。
-- [ ] 完成发布清单。
+- [x] 按 `docs/00-mvp.md` 逐项执行案例 A-E。
+- [x] 记录每个案例的实际输出、trace 和耗时。
+- [x] 确认回答不包含虚构 PMID、DOI 或 accession。
+- [x] 确认追问翻译不复用错误文献，不重新检索。
+- [x] 确认超时和限流场景能明确报告。
+- [x] 检查 `.env`、日志和截图没有泄露 API Key。
+- [x] 更新 README 中的启动、测试和目录说明。
+- [x] 运行 `python -m pytest -v`。
+- [x] 运行 `python -m pip check`。
+- [x] 完成发布清单。
 
 **验证命令：**
 

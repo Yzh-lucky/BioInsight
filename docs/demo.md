@@ -74,3 +74,13 @@ Streamlit 默认地址为 `http://127.0.0.1:8501`。前端只连接 BioInsight A
 - 真实 Streamlit 服务启动探测：`/_stcore/health` 返回 200。
 - 全量测试：`pytest`。
 - 真实外部内容未在 T15 重跑；工具、引用和多轮行为由 T05-T13 自动化回归覆盖。
+
+## T17 MVP 验收结果
+
+- 案例 A 复杂单轮：通过，获取 5 篇文献和 `NM_000546.6`。
+- 案例 B 摘要翻译：通过，复用 PMID `42196600`，工具调用数为 0。
+- 案例 C 基因名错误：通过预期失败路径，返回 `NOT_FOUND`。
+- 案例 D PubMed 超时：通过，重试后明确返回 `TIMEOUT`。
+- 案例 E 物种切换：通过，切换为 mouse Trp53 并获取 `NM_011640.4`。
+
+完整任务 ID、耗时、token、trace 和安全检查见 `docs/release-checklist.md`。

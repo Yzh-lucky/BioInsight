@@ -55,10 +55,10 @@ class IntentParser:
             messages=messages,
             response_model=ParsedIntent,
         )
-        return self._apply_defaults(result.content)
+        return self._apply_defaults(result.content, user_message=user_message)
 
     @staticmethod
-    def _apply_defaults(intent: ParsedIntent) -> ParsedIntent:
+    def _apply_defaults(intent: ParsedIntent, *, user_message: str) -> ParsedIntent:
         assumptions = list(intent.assumptions)
         entity_updates: dict[str, object] = {}
         clarification = intent.clarification_needed
@@ -78,6 +78,18 @@ class IntentParser:
             and clarification is None
         ):
             clarification = "请明确你指的是哪个基因；当前请求缺少可解析的基因名称或 ID。"
+
+        standard_transcript = any(
+            phrase in user_message.lower()
+            for phrase in ("标准转录本", "canonical transcript", "standard transcript")
+        )
+        if (
+            standard_transcript
+            and intent.user_intent in _SEQUENCE_INTENTS
+            and (intent.entities.gene_symbol is not None or intent.entities.gene_id is not None)
+        ):
+            clarification = None
+            _append_unique(assumptions, "标准转录本按 cdna 处理")
 
         entities = intent.entities.model_copy(update=entity_updates)
         return intent.model_copy(

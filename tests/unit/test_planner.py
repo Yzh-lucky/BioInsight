@@ -180,6 +180,7 @@ async def test_planner_creates_combined_plan_with_registered_tool_fields() -> No
     prompt = "\n".join(message.content for message in gateway.messages)
     for name in tool_registry.names():
         assert name in prompt
+    assert "$<search_step_id>.pmids" in prompt
 
 
 @pytest.mark.asyncio

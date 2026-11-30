@@ -133,6 +133,32 @@ async def test_missing_species_uses_human_default_and_records_assumption() -> No
 
 
 @pytest.mark.asyncio
+async def test_standard_transcript_request_does_not_require_clarification() -> None:
+    gateway = FakeGateway(
+        payload(
+            user_intent="combined",
+            entities={
+                "gene_symbol": "TP53",
+                "species": "human",
+                "literature_query": "TP53 latest literature",
+                "sequence_type": None,
+            },
+            clarification_needed="请确认标准转录本是否指 TP53 的 cDNA 序列。",
+        )
+    )
+    parser = IntentParser(gateway)  # type: ignore[arg-type]
+
+    intent = await parser.parse(
+        task_id="task-standard-transcript",
+        user_message="查询人类 TP53 最新文献，并获取标准转录本序列。",
+    )
+
+    assert intent.entities.sequence_type == "cdna"
+    assert intent.clarification_needed is None
+    assert "标准转录本按 cdna 处理" in intent.assumptions
+
+
+@pytest.mark.asyncio
 async def test_vague_gene_reference_requires_clarification() -> None:
     gateway = FakeGateway(
         payload(
