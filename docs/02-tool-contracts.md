@@ -52,6 +52,27 @@
 }
 ```
 
+### NCBI Gene 实现约束
+
+`NCBIGeneTool.resolve_gene()` 使用 Gene 数据库：
+
+- `esearch.fcgi`：按基因符号和物种检索 Gene ID；
+- `esummary.fcgi`：获取官方符号、别名和描述信息。
+
+物种映射：
+
+```text
+human -> Homo sapiens
+mouse -> Mus musculus
+```
+
+约束：
+
+- Gene ID 必须来自 NCBI ESearch，不能由模型生成；
+- 无结果返回 `NOT_FOUND`；
+- 多个候选返回 `AMBIGUOUS_ENTITY`，候选 `Gene ID: official_symbol` 列表放入 `suggestions`；
+- 成功结果返回官方符号、Gene ID、用户请求的规范物种名、别名和 NCBI Gene 来源 URL。
+
 ## search_literature
 
 输入：

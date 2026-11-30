@@ -418,13 +418,13 @@ python -m pytest tests/unit/tools/test_pubmed_details.py -v
 
 **主要工作：**
 
-- [ ] 先写测试，覆盖 `TP53 + human`、`Trp53 + mouse`、`TP5X`、多候选和空结果。
-- [ ] 运行测试确认失败。
-- [ ] 实现 `NCBIGeneTool.resolve_gene()`，调用 Gene 数据库的 `esearch` 和 `esummary`。
-- [ ] 明确物种映射策略，第一版至少支持 human 和 mouse。
-- [ ] 对无结果返回 `NOT_FOUND`，对多候选返回 `AMBIGUOUS_ENTITY` 和候选列表。
-- [ ] 返回官方符号、Gene ID、物种、别名和来源 URL。
-- [ ] 运行测试确认通过。
+- [x] 先写测试，覆盖 `TP53 + human`、`Trp53 + mouse`、`TP5X`、多候选和空结果。
+- [x] 运行测试确认失败。
+- [x] 实现 `NCBIGeneTool.resolve_gene()`，调用 Gene 数据库的 `esearch` 和 `esummary`。
+- [x] 明确物种映射策略，第一版至少支持 human 和 mouse。
+- [x] 对无结果返回 `NOT_FOUND`，对多候选返回 `AMBIGUOUS_ENTITY` 和候选列表。
+- [x] 返回官方符号、Gene ID、物种、别名和来源 URL。
+- [x] 运行测试确认通过。
 
 **验证命令：**
 
