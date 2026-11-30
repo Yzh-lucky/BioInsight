@@ -60,6 +60,15 @@ pytest
 - OpenAPI 文档：`http://127.0.0.1:8000/docs`
 - 健康检查：`http://127.0.0.1:8000/health`
 
+### Streamlit 演示界面
+
+```powershell
+$env:BIOINSIGHT_API_URL = "http://127.0.0.1:8000"
+.\.venv\Scripts\python.exe -m streamlit run src/bioinsight/ui/streamlit_app.py
+```
+
+界面默认地址为 `http://127.0.0.1:8501`，完整演示步骤见 `docs/demo.md`。
+
 ## 文档
 
 - `docs/00-mvp.md`：范围与验收标准
