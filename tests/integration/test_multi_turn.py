@@ -61,6 +61,7 @@ class ArticleTool:
 
     def __init__(self) -> None:
         self.calls = 0
+        self.returned_pmids: list[str] = []
 
     async def run(
         self,
@@ -69,6 +70,7 @@ class ArticleTool:
     ) -> ToolResult[list[LiteratureArticle]]:
         del context
         self.calls += 1
+        self.returned_pmids.append(arguments.pmids[0])
         article = LiteratureArticle(
             pmid=arguments.pmids[0],
             title="TP53 suppresses tumor growth",
@@ -211,10 +213,12 @@ async def test_translation_follow_up_reuses_saved_abstract_without_tools(
     article = second.evidence[0].data
     assert isinstance(article, LiteratureArticle)
     assert article.pmid == "12345678"
+    assert article.pmid in article_tool.returned_pmids
     assert article.abstract == "TP53 activates cell-cycle arrest and apoptosis."
     second_state = TaskRepository(db_session).get_state("task-translate")
     assert second_state is not None
     assert second_state.selected_pmid == "12345678"
+    assert set(second_state.pmids) <= set(article_tool.returned_pmids)
     assert len(second_state.evidence) == 1
     messages = SessionRepository(db_session).list_messages("session-1")
     assert [message.content for message in messages] == [

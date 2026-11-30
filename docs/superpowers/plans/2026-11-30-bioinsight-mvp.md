@@ -760,13 +760,13 @@ streamlit run src/bioinsight/ui/streamlit_app.py
 
 **主要工作：**
 
-- [ ] 先写失败注入测试，覆盖 PubMed 超时、NCBI 429、DeepSeek 非法 JSON、空检索结果和最大步数。
-- [ ] 运行测试确认失败。
-- [ ] 实现可控的 fake transport 或 monkeypatch，确保测试不依赖真实网络。
-- [ ] 实现 `scripts/evaluate.py`，读取验收案例并输出成功率、平均延迟和 token 使用。
-- [ ] 验证所有 PMID 和 accession 都来自工具结果。
-- [ ] 生成 `docs/evaluation-report.md`。
-- [ ] 运行全部测试确认通过。
+- [x] 先写失败注入测试，覆盖 PubMed 超时、NCBI 429、DeepSeek 非法 JSON、空检索结果和最大步数。
+- [x] 运行失败注入测试；现有实现已覆盖这些路径，因此未出现预期中的失败。
+- [x] 实现可控的 fake transport 或 monkeypatch，确保测试不依赖真实网络。
+- [x] 实现 `scripts/evaluate.py`，读取验收案例并输出成功率、平均延迟和 token 使用。
+- [x] 验证所有 PMID 和 accession 都来自工具结果。
+- [x] 生成 `docs/evaluation-report.md`。
+- [x] 运行全部测试确认通过。
 
 **验证命令：**
 
