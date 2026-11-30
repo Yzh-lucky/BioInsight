@@ -1,0 +1,14 @@
+{
+  "header": {
+    "type": "esearch",
+    "version": "0.3"
+  },
+  "esearchresult": {
+    "count": "2",
+    "retmax": "2",
+    "retstart": "0",
+    "idlist": ["12345678", "23456789"],
+    "translationset": [],
+    "querytranslation": "TP53 cancer AND 2026/09/01:2026/11/30[dp]"
+  }
+}

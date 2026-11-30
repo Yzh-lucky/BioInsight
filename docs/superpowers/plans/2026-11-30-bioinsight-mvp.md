@@ -344,13 +344,13 @@ python -m pytest tests/unit/test_llm_gateway.py -v
 
 **主要工作：**
 
-- [ ] 先写基于本地 fixture 的测试，覆盖日期范围、最大结果数、空结果和 NCBI 429。
-- [ ] 运行测试确认失败。
-- [ ] 实现 `PubMedSearchTool.search_literature()`，调用 `esearch.fcgi` 并解析 JSON。
-- [ ] 请求中携带 `tool`、`email` 和可选 `api_key`。
-- [ ] 捕获 HTTP 状态码并转换为统一 `ToolError`。
-- [ ] 返回 `SearchResult`，只包含真实 PMID 和 count。
-- [ ] 运行测试确认通过。
+- [x] 先写基于本地 fixture 的测试，覆盖日期范围、最大结果数、空结果和 NCBI 429。
+- [x] 运行测试确认失败。
+- [x] 实现 `PubMedSearchTool.search_literature()`，调用 `esearch.fcgi` 并解析 JSON。
+- [x] 请求中携带 `tool`、`email` 和可选 `api_key`。
+- [x] 捕获 HTTP 状态码并转换为统一 `ToolError`。
+- [x] 返回 `SearchResult`，只包含真实 PMID 和 count。
+- [x] 运行测试确认通过。
 
 **验证命令：**
 

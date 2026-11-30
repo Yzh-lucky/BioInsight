@@ -60,6 +60,7 @@
 {
   "query": "TP53 cancer",
   "date_from": "2026-09-01",
+  "date_to": "2026-11-30",
   "max_results": 5,
   "sort": "pub_date_desc"
 }
@@ -73,6 +74,33 @@
   "count": 1
 }
 ```
+
+### PubMed ESearch 实现约束
+
+`PubMedSearchTool.search_literature()` 调用：
+
+```text
+https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi
+```
+
+请求参数：
+
+- 固定：`db=pubmed`、`retmode=json`；
+- 查询：`term`；
+- 限制：`retmax`；
+- 日期范围：`datetype=pdat`、`mindate`、`maxdate`，格式为 `YYYY/MM/DD`；
+- 排序：`pub_date_desc -> pub date`、`relevance -> relevance`；
+- 调用方标识：`tool`、`email`，以及可选 `api_key`。
+
+返回约束：
+
+- `pmids` 只能包含来自 PubMed 响应的纯数字 PMID；
+- `count` 使用 PubMed ESearch 返回的总命中数；
+- 空结果返回成功结果，`pmids=[]`、`count=0`；
+- HTTP 429 返回 `RATE_LIMITED`；
+- 超时返回 `TIMEOUT`；
+- 5xx 或无效上游响应返回 `UPSTREAM_UNAVAILABLE`；
+- 4xx 参数错误返回 `INVALID_ARGUMENT`。
 
 ## get_article_details
 
