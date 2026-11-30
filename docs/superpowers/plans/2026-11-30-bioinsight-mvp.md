@@ -266,14 +266,14 @@ python -m pytest tests/unit/test_domain_models.py -v
 
 **主要工作：**
 
-- [ ] 先写仓储测试，覆盖 session、message、task、tool_call、llm_usage 的创建与读取。
-- [ ] 先写 artifact 测试，覆盖写入 FASTA、读取元数据、checksum 校验和路径越界保护。
-- [ ] 运行测试确认失败。
-- [ ] 使用 SQLAlchemy 定义数据库模型和初始化函数。
-- [ ] 使用 SQLite 实现开发数据库连接。
-- [ ] 实现 `SessionRepository`、`TaskRepository`、`ToolCallRepository`、`UsageRepository`。
-- [ ] 实现 `ArtifactStore.save_bytes()` 和 `ArtifactStore.read_metadata()`，所有路径必须解析到 `ARTIFACT_DIR` 内。
-- [ ] 运行测试确认通过。
+- [x] 先写仓储测试，覆盖 session、message、task、tool_call、llm_usage 的创建与读取。
+- [x] 先写 artifact 测试，覆盖写入 FASTA、读取元数据、checksum 校验和路径越界保护。
+- [x] 运行测试确认失败。
+- [x] 使用 SQLAlchemy 定义数据库模型和初始化函数。
+- [x] 使用 SQLite 实现开发数据库连接。
+- [x] 实现 `SessionRepository`、`TaskRepository`、`ToolCallRepository`、`UsageRepository`。
+- [x] 实现 `ArtifactStore.save_bytes()` 和 `ArtifactStore.read_metadata()`，所有路径必须解析到 `ARTIFACT_DIR` 内。
+- [x] 运行测试确认通过。
 
 **验证命令：**
 
