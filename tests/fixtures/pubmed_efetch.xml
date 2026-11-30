@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<PubmedArticleSet>
+  <PubmedArticle>
+    <MedlineCitation>
+      <PMID>12345678</PMID>
+      <Article>
+        <ArticleTitle>TP53 in cancer</ArticleTitle>
+        <Abstract>
+          <AbstractText Label="BACKGROUND">TP53 is a tumor suppressor.</AbstractText>
+          <AbstractText Label="RESULTS">Loss of TP53 function promotes cancer.</AbstractText>
+        </Abstract>
+      </Article>
+    </MedlineCitation>
+  </PubmedArticle>
+  <PubmedArticle>
+    <MedlineCitation>
+      <PMID>23456789</PMID>
+      <Article>
+        <ArticleTitle>TP53 pathway review</ArticleTitle>
+      </Article>
+    </MedlineCitation>
+  </PubmedArticle>
+</PubmedArticleSet>

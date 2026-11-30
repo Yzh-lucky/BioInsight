@@ -381,13 +381,13 @@ python -m pytest tests/unit/tools/test_pubmed_search.py -v
 
 **主要工作：**
 
-- [ ] 先写测试，覆盖单篇、多篇、摘要缺失和无效 PMID。
-- [ ] 运行测试确认失败。
-- [ ] 实现 `PubMedDetailsTool.get_article_details()`。
-- [ ] 使用 `esummary.fcgi` 获取元数据，使用 `efetch.fcgi` 或等价接口获取摘要。
-- [ ] 将缺失摘要显式标记为 `abstract_available=false`。
-- [ ] 只保留真实检索结果中的 PMID，不允许模型生成 PMID。
-- [ ] 运行测试确认通过。
+- [x] 先写测试，覆盖单篇、多篇、摘要缺失和无效 PMID。
+- [x] 运行测试确认失败。
+- [x] 实现 `PubMedDetailsTool.get_article_details()`。
+- [x] 使用 `esummary.fcgi` 获取元数据，使用 `efetch.fcgi` 或等价接口获取摘要。
+- [x] 将缺失摘要显式标记为 `abstract_available=false`。
+- [x] 只保留真实检索结果中的 PMID，不允许模型生成 PMID。
+- [x] 运行测试确认通过。
 
 **验证命令：**
 

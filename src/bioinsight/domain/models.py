@@ -66,7 +66,13 @@ class LiteratureArticle(DomainModel):
     publication_date: date | None = None
     doi: str | None = None
     abstract: str | None = None
+    abstract_available: bool = False
     source_url: str | None = None
+
+    @model_validator(mode="after")
+    def derive_abstract_available(self) -> Self:
+        self.abstract_available = bool(self.abstract and self.abstract.strip())
+        return self
 
 
 class GeneRecord(DomainModel):

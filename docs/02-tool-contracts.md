@@ -120,7 +120,24 @@ https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi
 - publication_date
 - doi
 - abstract
+- abstract_available
 - source_url
+
+### PubMed 详情实现约束
+
+`PubMedDetailsTool.get_article_details()` 使用：
+
+- `esummary.fcgi`：标题、期刊、发表日期和 DOI；
+- `efetch.fcgi`：摘要 XML。
+
+约束：
+
+- 输入 PMID 必须全部为数字；
+- 请求只包含调用方明确传入的 PMID；
+- ESummary 中不存在的 PMID 不会进入结果；
+- 返回顺序与输入 PMID 顺序一致；
+- 摘要缺失时 `abstract` 为 `null`，且 `abstract_available=false`；
+- `source_url` 固定为 `https://pubmed.ncbi.nlm.nih.gov/<PMID>/`。
 
 ## get_sequence
 
@@ -170,7 +187,7 @@ T02 起，以下结构由 `bioinsight.domain.models` 统一定义，业务模块
 | `PlanStep` | `step_id`、`tool_name`、`arguments`、`description`、`depends_on`、`status` | `status=pending` |
 | `ToolError` | `code`、`message`、`retryable`、`suggestions` | `retryable` 由错误码自动推导 |
 | `ToolResult[T]` | `ok`、`data`、`error`、`source`、`retrieved_at` | 成功结果不得带 error，失败结果必须带 error |
-| `LiteratureArticle` | `pmid`、`title`、`journal`、`publication_date`、`doi`、`abstract`、`source_url` | PMID 必须为数字 |
+| `LiteratureArticle` | `pmid`、`title`、`journal`、`publication_date`、`doi`、`abstract`、`abstract_available`、`source_url` | PMID 必须为数字；缺少摘要时 `abstract_available=false` |
 | `GeneRecord` | `gene_id`、`official_symbol`、`species`、`aliases`、`source_url` | `species=human` |
 | `SequenceArtifact` | `accession`、`sequence_type`、`species`、`length`、`artifact_path`、`source_url`、`checksum`、`retrieved_at` | 不包含完整序列正文 |
 
