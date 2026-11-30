@@ -571,14 +571,14 @@ python -m pytest tests/unit/test_intent.py tests/unit/test_planner.py -v
 
 **主要工作：**
 
-- [ ] 先写 fake LLM + fake tool 测试，覆盖成功计划、工具失败后重试、达到最大步数和计划无效。
-- [ ] 运行测试确认失败。
-- [ ] 实现 `AgentRuntime.run_turn()`。
-- [ ] 每个步骤执行前校验依赖是否已完成。
-- [ ] 将任务、步骤和工具调用写入仓储。
-- [ ] 达到 `AGENT_MAX_STEPS` 后停止并返回明确状态。
-- [ ] 返回 `TaskRunResult`，包含状态、证据、artifact 和错误信息。
-- [ ] 运行测试确认通过。
+- [x] 先写 fake LLM + fake tool 测试，覆盖成功计划、工具失败后重试、达到最大步数和计划无效。
+- [x] 运行测试确认失败。
+- [x] 实现 `AgentRuntime.run_turn()`。
+- [x] 每个步骤执行前校验依赖是否已完成。
+- [x] 将任务、步骤和工具调用写入仓储。
+- [x] 达到 `AGENT_MAX_STEPS` 后停止并返回明确状态。
+- [x] 返回 `TaskRunResult`，包含状态、证据、artifact 和错误信息。
+- [x] 运行测试确认通过。
 
 **验证命令：**
 

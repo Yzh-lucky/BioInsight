@@ -34,6 +34,7 @@ TaskState
   selected_pmid
   sequence_accession
   artifacts
+  steps
   pending_clarification
   step_count
   status

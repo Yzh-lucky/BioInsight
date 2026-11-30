@@ -110,6 +110,7 @@ class TaskState(DomainModel):
     selected_pmid: str | None = None
     sequence_accession: str | None = None
     artifacts: list[SequenceArtifact] = Field(default_factory=list)
+    steps: list[PlanStep] = Field(default_factory=list)
     pending_clarification: str | None = None
     step_count: int = Field(default=0, ge=0)
     status: TaskStatus = TaskStatus.CREATED
