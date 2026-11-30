@@ -149,6 +149,8 @@ class UsageRepository:
         model_name: str,
         prompt_tokens: int,
         completion_tokens: int,
+        latency_ms: float = 0.0,
+        request_id: str | None = None,
     ) -> LLMUsageRecord:
         if prompt_tokens < 0 or completion_tokens < 0:
             raise ValueError("token counts must be non-negative")
@@ -158,6 +160,8 @@ class UsageRepository:
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             total_tokens=prompt_tokens + completion_tokens,
+            latency_ms=latency_ms,
+            request_id=request_id,
         )
         self.session.add(record)
         self.session.commit()

@@ -90,3 +90,15 @@ retrieved_at
 - API Key 仅在后端环境变量中读取。
 - 日志不记录完整密钥。
 - 用户不得通过工具执行任意代码。
+
+## 8. LLM API 网关
+
+`LLMGateway` 统一封装 DeepSeek 的 OpenAI-compatible API：
+
+- 从 `Settings` 读取 `LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY`、超时和重试次数；
+- `generate_text()` 返回文本生成结果；
+- `generate_json()` 使用 Pydantic 校验模型 JSON，并返回类型化结果；
+- 每次响应将模型名、prompt/completion/total tokens、延迟和请求 ID 写入 `llm_usage`；
+- 仅对超时、429、5xx、网络连接错误和非法模型输出执行有限指数退避重试；
+- 认证失败、权限错误和非法请求不重试；
+- 日志只记录模型、耗时、token、请求 ID、错误码和重试次数，不记录 API Key、完整提示词、模型输出正文或私有思维链。

@@ -304,15 +304,15 @@ python -m pytest tests/unit/test_repositories.py tests/unit/test_artifacts.py -v
 
 **主要工作：**
 
-- [ ] 先写 mock 测试，覆盖成功响应、超时、429、非法 JSON、token 使用记录。
-- [ ] 运行测试确认失败。
-- [ ] 使用 `openai.AsyncOpenAI` 或兼容客户端实现 `LLMGateway`。
-- [ ] 从 `Settings` 读取 `LLM_BASE_URL`、`LLM_MODEL` 和 `LLM_API_KEY`。
-- [ ] 实现 `generate_json()` 和 `generate_text()`。
-- [ ] 只对网络超时、429、5xx 和非法模型输出做有限重试。
-- [ ] 将模型名、prompt/completion tokens、延迟和请求 ID 写入 usage 仓储。
-- [ ] 不记录模型私有思维链，只记录决策摘要。
-- [ ] 运行测试确认通过。
+- [x] 先写 mock 测试，覆盖成功响应、超时、429、非法 JSON、token 使用记录。
+- [x] 运行测试确认失败。
+- [x] 使用 `openai.AsyncOpenAI` 或兼容客户端实现 `LLMGateway`。
+- [x] 从 `Settings` 读取 `LLM_BASE_URL`、`LLM_MODEL` 和 `LLM_API_KEY`。
+- [x] 实现 `generate_json()` 和 `generate_text()`。
+- [x] 只对网络超时、429、5xx 和非法模型输出做有限重试。
+- [x] 将模型名、prompt/completion tokens、延迟和请求 ID 写入 usage 仓储。
+- [x] 不记录模型私有思维链，只记录决策摘要。
+- [x] 运行测试确认通过。
 
 **验证命令：**
 
