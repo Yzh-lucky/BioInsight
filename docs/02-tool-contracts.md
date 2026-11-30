@@ -215,6 +215,7 @@ NOT_FOUND
 AMBIGUOUS_ENTITY
 PERMISSION_DENIED
 MAX_STEPS_EXCEEDED
+INTERNAL_ERROR
 ```
 
 ## Pydantic 共享模型
@@ -250,3 +251,20 @@ SequenceType: cdna | genomic | protein
 - `ToolResult[T]`：从领域模型重导出，工具实现统一返回该结构。
 
 `SequenceArtifact` 只保存序列元数据和 artifact 路径。完整 FASTA/序列正文不得进入 `TaskState`、`ToolResult.data` 或 LLM 上下文。
+
+## 工具执行器
+
+`ToolRegistry`：
+
+- 将工具名映射到输入 Schema 和工具实例；
+- 重名注册直接失败；
+- 未注册工具由执行器转换为 `INVALID_ARGUMENT`。
+
+`ToolExecutor`：
+
+- 调用前先拒绝未知字段并执行 Pydantic 参数校验；
+- 最大重试次数来自 `TOOL_MAX_RETRIES`；
+- 仅重试 `retryable=true` 的统一错误，使用指数退避；
+- 工具抛出的所有异常转换为 `ToolResult`，未知异常使用 `INTERNAL_ERROR`；
+- 每次调用记录工具名、输入摘要、输出摘要、状态、延迟、错误码和重试次数；
+- 存在 `task_id` 时写入 `tool_calls`，并通过结构化日志关联 trace/session/task。

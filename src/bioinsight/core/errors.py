@@ -15,6 +15,7 @@ class ErrorCode(StrEnum):
     AMBIGUOUS_ENTITY = "AMBIGUOUS_ENTITY"
     PERMISSION_DENIED = "PERMISSION_DENIED"
     MAX_STEPS_EXCEEDED = "MAX_STEPS_EXCEEDED"
+    INTERNAL_ERROR = "INTERNAL_ERROR"
 
     @property
     def retryable(self) -> bool:

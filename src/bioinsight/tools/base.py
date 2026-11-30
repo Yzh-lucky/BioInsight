@@ -1,4 +1,4 @@
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -31,4 +31,6 @@ class BaseTool[InputT: BaseModel, OutputT](Protocol):
     ) -> ToolResult[OutputT]: ...
 
 
-__all__ = ["BaseTool", "ToolContext", "ToolResult"]
+type AnyTool = BaseTool[Any, Any]
+
+__all__ = ["AnyTool", "BaseTool", "ToolContext", "ToolResult"]
