@@ -1,0 +1,411 @@
+from collections.abc import Iterator, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from bioinsight.agent.answers import AnswerCitation, ComposedAnswer
+from bioinsight.agent.state import EvidenceItem, RuntimeIssue, TaskRunResult
+from bioinsight.api.app import AppServices, create_app
+from bioinsight.config import Settings
+from bioinsight.core.errors import BioInsightError, ErrorCode
+from bioinsight.domain.enums import TaskStatus
+from bioinsight.domain.models import (
+    EvidenceRecord,
+    LiteratureArticle,
+    SequenceArtifact,
+    TaskState,
+)
+from bioinsight.storage.artifacts import ArtifactStore
+from bioinsight.storage.db import init_db
+from bioinsight.storage.repositories import (
+    SessionRepository,
+    TaskRepository,
+    ToolCallRepository,
+    UsageRepository,
+)
+
+RETRIEVED_AT = datetime(2026, 11, 30, 10, 15, tzinfo=UTC)
+
+
+class FakeRuntime:
+    def __init__(
+        self,
+        *,
+        session_repository: SessionRepository,
+        task_repository: TaskRepository,
+        tool_call_repository: ToolCallRepository,
+        usage_repository: UsageRepository,
+        article: LiteratureArticle,
+        artifact: SequenceArtifact,
+    ) -> None:
+        self.session_repository = session_repository
+        self.task_repository = task_repository
+        self.tool_call_repository = tool_call_repository
+        self.usage_repository = usage_repository
+        self.article = article
+        self.artifact = artifact
+
+    async def run_turn(
+        self,
+        *,
+        session_id: str,
+        task_id: str,
+        user_message: str,
+        trace_id: str | None = None,
+    ) -> TaskRunResult:
+        del trace_id
+        if user_message == "explode":
+            raise BioInsightError(
+                ErrorCode.UPSTREAM_UNAVAILABLE,
+                "agent dependency failed",
+                details={"dependency": "deepseek"},
+            )
+        self.session_repository.add_message(
+            session_id=session_id,
+            role="user",
+            content=user_message,
+            task_id=task_id,
+        )
+        if user_message == "tool-fail":
+            self.task_repository.save(
+                TaskState(
+                    session_id=session_id,
+                    task_id=task_id,
+                    user_intent=user_message,
+                    step_count=1,
+                    status=TaskStatus.FAILED,
+                )
+            )
+            return TaskRunResult(
+                task_id=task_id,
+                status=TaskStatus.FAILED,
+                errors=[
+                    RuntimeIssue(
+                        code=ErrorCode.TIMEOUT,
+                        message="PubMed request timed out",
+                        retryable=True,
+                    )
+                ],
+                steps_executed=1,
+            )
+        evidence = EvidenceRecord(
+            step_id="article-step",
+            tool_name="get_article_details",
+            source="PubMed",
+            data=self.article.model_dump(mode="json"),
+            retrieved_at=RETRIEVED_AT,
+        )
+        state = TaskState(
+            session_id=session_id,
+            task_id=task_id,
+            user_intent=user_message,
+            active_gene="TP53",
+            species="human",
+            pmids=[self.article.pmid],
+            selected_pmid=self.article.pmid,
+            artifacts=[self.artifact],
+            evidence=[evidence],
+            step_count=2,
+            status=TaskStatus.COMPLETED,
+        )
+        self.task_repository.save(state)
+        self.tool_call_repository.create(
+            task_id=task_id,
+            trace_id="trace-api",
+            tool_name="get_article_details",
+            tool_input={"pmids": [self.article.pmid]},
+            tool_output_summary={"count": 1},
+            status="success",
+            latency_ms=12.5,
+        )
+        self.usage_repository.create(
+            task_id=task_id,
+            model_name="deepseek-v4-flash",
+            prompt_tokens=30,
+            completion_tokens=10,
+            request_id="request-api",
+        )
+        return TaskRunResult(
+            task_id=task_id,
+            status=TaskStatus.COMPLETED,
+            evidence=[
+                EvidenceItem(
+                    step_id="article-step",
+                    tool_name="get_article_details",
+                    source="PubMed",
+                    data=self.article,
+                )
+            ],
+            artifacts=[self.artifact],
+            steps_executed=2,
+        )
+
+
+class FakeComposer:
+    def __init__(self, article: LiteratureArticle, artifact: SequenceArtifact) -> None:
+        self.article = article
+        self.artifact = artifact
+        self.calls = 0
+
+    async def compose(
+        self,
+        *,
+        task_id: str,
+        user_request: str,
+        evidence: Sequence[EvidenceRecord],
+        artifacts: Sequence[SequenceArtifact],
+        errors: Sequence[RuntimeIssue] = (),
+    ) -> ComposedAnswer:
+        del user_request, evidence
+        self.calls += 1
+        if errors:
+            return ComposedAnswer(
+                task_id=task_id,
+                status="failed",
+                text="无法生成回答：PubMed request timed out",
+                notes=[error.message for error in errors],
+            )
+        assert artifacts == [self.artifact]
+        citations = [
+            AnswerCitation(
+                key="E1",
+                kind="evidence",
+                identifier=self.article.pmid,
+                source="PubMed",
+                retrieved_at=RETRIEVED_AT,
+                pmid=self.article.pmid,
+                doi=self.article.doi,
+                source_url=self.article.source_url,
+            ),
+            AnswerCitation(
+                key="A1",
+                kind="artifact",
+                identifier=self.artifact.accession,
+                source="NCBI",
+                retrieved_at=self.artifact.retrieved_at,
+                accession=self.artifact.accession,
+                source_url=self.artifact.source_url,
+                length=self.artifact.length,
+                species=self.artifact.species,
+                sequence_type=self.artifact.sequence_type.value,
+            ),
+        ]
+        return ComposedAnswer(
+            task_id=task_id,
+            status="complete",
+            text=(
+                "TP53 结果已整理。[1] 序列 NM_000546.6 已保存。[2]\n\n"
+                "参考来源：PMID 12345678；Accession NM_000546.6"
+            ),
+            citations=citations,
+        )
+
+
+@pytest.fixture
+def api_client(tmp_path: Path) -> Iterator[TestClient]:
+    engine = create_engine(
+        "sqlite+pysqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    init_db(engine)
+    session_factory = sessionmaker(bind=engine, expire_on_commit=False)
+    database_session: Session = session_factory()
+    artifact_store = ArtifactStore(tmp_path / "artifacts")
+    artifact_store.save_bytes("sequences/NM_000546.6.fasta", b">NM_000546.6\nACGT\n")
+
+    article = LiteratureArticle(
+        pmid="12345678",
+        title="TP53 suppresses tumor growth",
+        journal="Cancer Research",
+        doi="10.1000/tp53.2026",
+        abstract="TP53 activates cell-cycle arrest and apoptosis.",
+        source_url="https://pubmed.ncbi.nlm.nih.gov/12345678/",
+    )
+    artifact = SequenceArtifact(
+        accession="NM_000546.6",
+        species="human",
+        length=2512,
+        artifact_path=artifact_store.root / "sequences" / "NM_000546.6.fasta",
+        source_url="https://example.test/NM_000546.6",
+        checksum="sha256:" + "a" * 64,
+        retrieved_at=RETRIEVED_AT,
+    )
+    session_repository = SessionRepository(database_session)
+    task_repository = TaskRepository(database_session)
+    tool_call_repository = ToolCallRepository(database_session)
+    usage_repository = UsageRepository(database_session)
+    runtime = FakeRuntime(
+        session_repository=session_repository,
+        task_repository=task_repository,
+        tool_call_repository=tool_call_repository,
+        usage_repository=usage_repository,
+        article=article,
+        artifact=artifact,
+    )
+    composer = FakeComposer(article, artifact)
+    settings = Settings(
+        _env_file=None,
+        llm_base_url="https://api.example.test/v1",
+        llm_model="deepseek-v4-flash",
+        llm_api_key="secret-api-key",
+        ncbi_email="developer@example.com",
+    )
+    services = AppServices(
+        settings=settings,
+        runtime=runtime,  # type: ignore[arg-type]
+        answer_composer=composer,  # type: ignore[arg-type]
+        session_repository=session_repository,
+        task_repository=task_repository,
+        tool_call_repository=tool_call_repository,
+        usage_repository=usage_repository,
+        artifact_store=artifact_store,
+    )
+    app = create_app(services)
+    with TestClient(app) as client:
+        yield client
+    database_session.close()
+    engine.dispose()
+
+
+def create_session(client: TestClient) -> str:
+    response = client.post("/sessions")
+    assert response.status_code == 201
+    return response.json()["session_id"]
+
+
+def send_message(client: TestClient, session_id: str, message: str = "查询 TP53") -> dict[str, Any]:
+    response = client.post(
+        f"/sessions/{session_id}/messages",
+        json={"message": message},
+    )
+    assert response.status_code == 200
+    return response.json()
+
+
+def test_health_endpoint(api_client: TestClient) -> None:
+    response = api_client.get("/health")
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "environment": "development"}
+
+
+def test_session_message_and_task_endpoints(api_client: TestClient) -> None:
+    session_id = create_session(api_client)
+
+    message_response = send_message(api_client, session_id)
+
+    assert message_response["session_id"] == session_id
+    assert message_response["status"] == "completed"
+    assert message_response["answer_status"] == "complete"
+    assert "PMID 12345678" in message_response["answer"]
+    assert "NM_000546.6" in message_response["answer"]
+    assert message_response["errors"] == []
+    task_id = message_response["task_id"]
+
+    task_response = api_client.get(f"/tasks/{task_id}")
+    assert task_response.status_code == 200
+    task = task_response.json()
+    assert task["task_id"] == task_id
+    assert task["status"] == "completed"
+    assert task["active_gene"] == "TP53"
+    assert task["pmids"] == ["12345678"]
+    assert task["artifacts"][0]["accession"] == "NM_000546.6"
+
+
+def test_task_trace_endpoint(api_client: TestClient) -> None:
+    session_id = create_session(api_client)
+    task_id = send_message(api_client, session_id)["task_id"]
+
+    response = api_client.get(f"/tasks/{task_id}/trace")
+
+    assert response.status_code == 200
+    trace = response.json()
+    assert trace["task_id"] == task_id
+    assert trace["steps"] == []
+    assert trace["tool_calls"][0]["tool_name"] == "get_article_details"
+    assert trace["tool_calls"][0]["trace_id"] == "trace-api"
+    assert trace["llm_usage"][0]["total_tokens"] == 40
+    assert trace["messages"][0]["role"] == "user"
+
+
+def test_artifact_download(api_client: TestClient) -> None:
+    response = api_client.get("/artifacts/sequences/NM_000546.6.fasta")
+
+    assert response.status_code == 200
+    assert response.content == b">NM_000546.6\nACGT\n"
+    assert "NM_000546.6.fasta" in response.headers["content-disposition"]
+
+
+def test_unknown_session_returns_unified_error(api_client: TestClient) -> None:
+    response = api_client.post(
+        "/sessions/missing-session/messages",
+        json={"message": "查询 TP53"},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "NOT_FOUND"
+    assert "missing-session" in response.json()["error"]["message"]
+
+
+def test_agent_exception_returns_unified_error(api_client: TestClient) -> None:
+    session_id = create_session(api_client)
+
+    response = api_client.post(
+        f"/sessions/{session_id}/messages",
+        json={"message": "explode"},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["error"] == {
+        "code": "UPSTREAM_UNAVAILABLE",
+        "message": "agent dependency failed",
+        "retryable": True,
+        "details": {"dependency": "deepseek"},
+        "suggestions": [],
+    }
+
+
+def test_runtime_tool_failure_uses_unified_error_items(api_client: TestClient) -> None:
+    session_id = create_session(api_client)
+
+    response = api_client.post(
+        f"/sessions/{session_id}/messages",
+        json={"message": "tool-fail"},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "failed"
+    assert payload["answer_status"] == "failed"
+    assert payload["errors"] == [
+        {
+            "code": "TIMEOUT",
+            "message": "PubMed request timed out",
+            "retryable": True,
+            "details": {},
+            "suggestions": [],
+        }
+    ]
+    assert "PubMed request timed out" in payload["answer"]
+
+
+def test_openapi_contains_required_routes(api_client: TestClient) -> None:
+    response = api_client.get("/openapi.json")
+
+    assert response.status_code == 200
+    paths = response.json()["paths"]
+    assert {
+        "/health",
+        "/sessions",
+        "/sessions/{session_id}/messages",
+        "/tasks/{task_id}",
+        "/tasks/{task_id}/trace",
+        "/artifacts/{artifact_id}",
+    }.issubset(paths)

@@ -1,0 +1,199 @@
+from dataclasses import dataclass
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from sqlalchemy.orm import Session
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from bioinsight.agent.answers import AnswerComposer
+from bioinsight.agent.runtime import AgentRuntime
+from bioinsight.api.routes import router
+from bioinsight.api.schemas import APIErrorDetail, ErrorResponse
+from bioinsight.config import Settings, get_settings
+from bioinsight.core.errors import BioInsightError, ErrorCode
+from bioinsight.llm.gateway import LLMGateway
+from bioinsight.observability.logging import get_logger
+from bioinsight.storage.artifacts import ArtifactStore
+from bioinsight.storage.db import get_engine, get_session_factory, init_db
+from bioinsight.storage.repositories import (
+    SessionRepository,
+    TaskRepository,
+    ToolCallRepository,
+    UsageRepository,
+)
+from bioinsight.tools.ncbi_gene import NCBIGeneTool
+from bioinsight.tools.ncbi_sequence import NCBISequenceTool
+from bioinsight.tools.pubmed import PubMedDetailsTool, PubMedSearchTool
+from bioinsight.tools.registry import ToolRegistry
+
+logger = get_logger(__name__)
+
+
+@dataclass
+class AppServices:
+    settings: Settings
+    runtime: AgentRuntime
+    answer_composer: AnswerComposer
+    session_repository: SessionRepository
+    task_repository: TaskRepository
+    tool_call_repository: ToolCallRepository
+    usage_repository: UsageRepository
+    artifact_store: ArtifactStore
+    database_session: Session | None = None
+
+
+def build_app_services(settings: Settings | None = None) -> AppServices:
+    configured = settings or get_settings()
+    engine = get_engine(configured.database_url)
+    init_db(engine)
+    database_session = get_session_factory(engine)()
+    artifact_store = ArtifactStore(configured.artifact_dir)
+    session_repository = SessionRepository(database_session)
+    task_repository = TaskRepository(database_session)
+    tool_call_repository = ToolCallRepository(database_session)
+    usage_repository = UsageRepository(database_session)
+    gateway = LLMGateway(configured, usage_repository=usage_repository)
+    registry = ToolRegistry()
+    registry.register(PubMedSearchTool(configured))
+    registry.register(PubMedDetailsTool(configured))
+    registry.register(NCBIGeneTool(configured))
+    registry.register(NCBISequenceTool(configured, artifact_store=artifact_store))
+    runtime = AgentRuntime(
+        configured,
+        gateway=gateway,
+        registry=registry,
+        task_repository=task_repository,
+        tool_call_repository=tool_call_repository,
+        session_repository=session_repository,
+    )
+    return AppServices(
+        settings=configured,
+        runtime=runtime,
+        answer_composer=AnswerComposer(gateway),
+        session_repository=session_repository,
+        task_repository=task_repository,
+        tool_call_repository=tool_call_repository,
+        usage_repository=usage_repository,
+        artifact_store=artifact_store,
+        database_session=database_session,
+    )
+
+
+def create_app(services: AppServices | None = None) -> FastAPI:
+    app = FastAPI(
+        title="BioInsight API",
+        version="0.1.0",
+        description="Biomedical literature and sequence retrieval Agent API.",
+    )
+    app.state.services = services or build_app_services()
+    app.include_router(router)
+
+    @app.exception_handler(BioInsightError)
+    async def bioinsight_error_handler(
+        request: Request,
+        exc: BioInsightError,
+    ) -> JSONResponse:
+        del request
+        return _error_response(
+            status_code=_status_for_error(exc.code),
+            error=APIErrorDetail(
+                code=exc.code.value,
+                message=exc.message,
+                retryable=exc.retryable,
+                details=dict(exc.details),
+            ),
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error_handler(
+        request: Request,
+        exc: StarletteHTTPException,
+    ) -> JSONResponse:
+        del request
+        detail = exc.detail
+        if isinstance(detail, dict):
+            code = str(detail.get("code", _code_for_status(exc.status_code)))
+            message = str(detail.get("message", detail))
+        else:
+            code = _code_for_status(exc.status_code)
+            message = str(detail)
+        return _error_response(
+            status_code=exc.status_code,
+            error=APIErrorDetail(code=code, message=message),
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error_handler(
+        request: Request,
+        exc: RequestValidationError,
+    ) -> JSONResponse:
+        del request
+        errors = [
+            {
+                "location": [str(part) for part in error["loc"]],
+                "message": error["msg"],
+                "type": error["type"],
+            }
+            for error in exc.errors()
+        ]
+        return _error_response(
+            status_code=422,
+            error=APIErrorDetail(
+                code=ErrorCode.INVALID_ARGUMENT.value,
+                message="request validation failed",
+                details={"errors": errors},
+            ),
+        )
+
+    @app.exception_handler(Exception)
+    async def unexpected_error_handler(request: Request, exc: Exception) -> JSONResponse:
+        logger.exception("api_unexpected_error", extra={"path": request.url.path})
+        return _error_response(
+            status_code=500,
+            error=APIErrorDetail(
+                code=ErrorCode.INTERNAL_ERROR.value,
+                message="internal server error",
+            ),
+        )
+
+    return app
+
+
+def _error_response(*, status_code: int, error: APIErrorDetail) -> JSONResponse:
+    payload = ErrorResponse(error=error)
+    return JSONResponse(
+        status_code=status_code,
+        content=payload.model_dump(mode="json"),
+    )
+
+
+def _status_for_error(code: ErrorCode) -> int:
+    return {
+        ErrorCode.INVALID_ARGUMENT: 400,
+        ErrorCode.INVALID_MODEL_OUTPUT: 502,
+        ErrorCode.NOT_FOUND: 404,
+        ErrorCode.AMBIGUOUS_ENTITY: 409,
+        ErrorCode.PERMISSION_DENIED: 403,
+        ErrorCode.TIMEOUT: 504,
+        ErrorCode.RATE_LIMITED: 429,
+        ErrorCode.UPSTREAM_UNAVAILABLE: 503,
+        ErrorCode.MAX_STEPS_EXCEEDED: 422,
+        ErrorCode.INTERNAL_ERROR: 500,
+    }[code]
+
+
+def _code_for_status(status_code: int) -> str:
+    return {
+        400: ErrorCode.INVALID_ARGUMENT.value,
+        403: ErrorCode.PERMISSION_DENIED.value,
+        404: ErrorCode.NOT_FOUND.value,
+        409: ErrorCode.AMBIGUOUS_ENTITY.value,
+        422: ErrorCode.INVALID_ARGUMENT.value,
+        429: ErrorCode.RATE_LIMITED.value,
+        503: ErrorCode.UPSTREAM_UNAVAILABLE.value,
+        504: ErrorCode.TIMEOUT.value,
+    }.get(status_code, ErrorCode.INTERNAL_ERROR.value)
+
+
+__all__ = ["AppServices", "build_app_services", "create_app"]

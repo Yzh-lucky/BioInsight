@@ -4,9 +4,7 @@
 
 ## 当前阶段
 
-M0：需求、架构、工具协议和环境准备。
-
-当前版本尚未实现 Agent 主循环。
+已完成单轮 Agent、多轮上下文、证据回答生成和 FastAPI 服务层；Streamlit 演示界面尚待接入。
 
 ## 第一版范围
 
@@ -50,6 +48,17 @@ python -m venv .venv
 python -m pip install -e ".[dev]"
 pytest
 ```
+
+## 运行 API
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn bioinsight.main:app --reload
+```
+
+启动后可访问：
+
+- OpenAPI 文档：`http://127.0.0.1:8000/docs`
+- 健康检查：`http://127.0.0.1:8000/health`
 
 ## 文档
 

@@ -682,16 +682,16 @@ python -m pytest tests/unit/test_answer_composer.py tests/integration/test_citat
 
 **主要工作：**
 
-- [ ] 先写 API 测试，覆盖健康检查、创建会话、发送消息、读取任务和下载 artifact。
-- [ ] 运行测试确认失败。
-- [ ] 实现 `GET /health`。
-- [ ] 实现 `POST /sessions`。
-- [ ] 实现 `POST /sessions/{session_id}/messages`。
-- [ ] 实现 `GET /tasks/{task_id}`。
-- [ ] 实现 `GET /tasks/{task_id}/trace`。
-- [ ] 实现 `GET /artifacts/{artifact_id}`。
-- [ ] 对工具异常和 Agent 异常返回统一错误结构。
-- [ ] 运行测试确认通过。
+- [x] 先写 API 测试，覆盖健康检查、创建会话、发送消息、读取任务和下载 artifact。
+- [x] 运行测试确认失败。
+- [x] 实现 `GET /health`。
+- [x] 实现 `POST /sessions`。
+- [x] 实现 `POST /sessions/{session_id}/messages`。
+- [x] 实现 `GET /tasks/{task_id}`。
+- [x] 实现 `GET /tasks/{task_id}/trace`。
+- [x] 实现 `GET /artifacts/{artifact_id}`。
+- [x] 对工具异常和 Agent 异常返回统一错误结构。
+- [x] 运行测试确认通过。
 
 **验证命令：**
 
