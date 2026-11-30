@@ -2,6 +2,9 @@ from collections.abc import Callable
 from typing import Any
 from uuid import uuid4
 
+from pydantic import BaseModel
+
+from bioinsight.agent.context import ContextResolution, ContextResolver
 from bioinsight.agent.intent import IntentParser
 from bioinsight.agent.planner import ExecutionPlan, Planner
 from bioinsight.agent.state import EvidenceItem, RuntimeIssue, TaskRunResult
@@ -9,6 +12,7 @@ from bioinsight.config import Settings
 from bioinsight.core.errors import BioInsightError, ErrorCode
 from bioinsight.domain.enums import StepStatus, TaskStatus
 from bioinsight.domain.models import (
+    EvidenceRecord,
     GeneRecord,
     LiteratureArticle,
     PlanStep,
@@ -18,7 +22,7 @@ from bioinsight.domain.models import (
 )
 from bioinsight.llm.gateway import LLMGateway
 from bioinsight.observability.logging import get_logger, log_context
-from bioinsight.storage.repositories import TaskRepository, ToolCallRepository
+from bioinsight.storage.repositories import SessionRepository, TaskRepository, ToolCallRepository
 from bioinsight.tools.base import ToolContext
 from bioinsight.tools.executor import ToolExecutor
 from bioinsight.tools.registry import ToolRegistry
@@ -27,7 +31,7 @@ logger = get_logger(__name__)
 
 
 class AgentRuntime:
-    """Bounded single-turn state machine coordinating planning and tool execution."""
+    """Bounded state machine coordinating planning, tools, and multi-turn context."""
 
     def __init__(
         self,
@@ -37,6 +41,8 @@ class AgentRuntime:
         registry: ToolRegistry,
         task_repository: TaskRepository,
         tool_call_repository: ToolCallRepository,
+        session_repository: SessionRepository | None = None,
+        context_resolver: ContextResolver | None = None,
         retry_backoff_seconds: float = 0.1,
         trace_id_factory: Callable[[], str] = lambda: uuid4().hex,
     ) -> None:
@@ -44,6 +50,12 @@ class AgentRuntime:
         self.registry = registry
         self.task_repository = task_repository
         self.tool_call_repository = tool_call_repository
+        self.session_repository = session_repository
+        self.context_resolver = context_resolver or (
+            ContextResolver(task_repository, session_repository)
+            if session_repository is not None
+            else None
+        )
         self.intent_parser = IntentParser(gateway)
         self.planner = Planner(gateway, registry)
         self.executor = ToolExecutor(
@@ -63,24 +75,56 @@ class AgentRuntime:
         trace_id: str | None = None,
     ) -> TaskRunResult:
         resolved_trace_id = trace_id or self._trace_id_factory()
-        task = TaskState(
-            session_id=session_id,
-            task_id=task_id,
-            user_intent=user_message,
-            status=TaskStatus.RUNNING,
-        )
         with log_context(
             trace_id=resolved_trace_id,
             session_id=session_id,
             task_id=task_id,
         ):
-            self.task_repository.save(task)
-            logger.info("agent_turn_started")
+            if self.session_repository is not None:
+                self.session_repository.add_message(
+                    session_id=session_id,
+                    role="user",
+                    content=user_message,
+                    task_id=task_id,
+                )
+
+            task = self._empty_task(session_id, task_id, user_message)
             try:
-                intent = await self.intent_parser.parse(
+                resolution = (
+                    self.context_resolver.resolve(
+                        session_id=session_id,
+                        task_id=task_id,
+                        user_message=user_message,
+                    )
+                    if self.context_resolver is not None
+                    else ContextResolution(rewritten_message=user_message)
+                )
+                task = self._task_from_context(
+                    session_id=session_id,
                     task_id=task_id,
                     user_message=user_message,
+                    resolution=resolution,
                 )
+                self.task_repository.save(task)
+                logger.info("agent_turn_started")
+
+                if resolution.mode == "clarification":
+                    return self._finish_clarification(
+                        task,
+                        resolution.clarification_needed
+                        or "需要补充信息后才能继续执行。",
+                    )
+                if resolution.mode == "reuse_evidence":
+                    return self._finish_reuse(task, resolution)
+
+                intent = await self.intent_parser.parse(
+                    task_id=task_id,
+                    user_message=resolution.rewritten_message,
+                )
+                if self.context_resolver is not None:
+                    intent = self.context_resolver.merge_intent(intent, resolution)
+                if intent.entities.pmid is not None:
+                    task.selected_pmid = intent.entities.pmid
                 if intent.clarification_needed is not None:
                     return self._finish_clarification(task, intent.clarification_needed)
 
@@ -106,6 +150,74 @@ class AgentRuntime:
                     message="agent turn failed unexpectedly",
                 )
                 return self._finish_failure(task, issue)
+
+    @staticmethod
+    def _empty_task(session_id: str, task_id: str, user_message: str) -> TaskState:
+        return TaskState(
+            session_id=session_id,
+            task_id=task_id,
+            user_intent=user_message,
+            status=TaskStatus.RUNNING,
+        )
+
+    def _task_from_context(
+        self,
+        *,
+        session_id: str,
+        task_id: str,
+        user_message: str,
+        resolution: ContextResolution,
+    ) -> TaskState:
+        previous = resolution.previous_state
+        if previous is None:
+            return self._empty_task(session_id, task_id, user_message)
+        return TaskState(
+            session_id=session_id,
+            task_id=task_id,
+            user_intent=user_message,
+            active_gene=resolution.gene_symbol or previous.active_gene,
+            species=resolution.species or previous.species,
+            pmids=list(previous.pmids),
+            selected_pmid=resolution.selected_pmid or previous.selected_pmid,
+            sequence_accession=previous.sequence_accession,
+            artifacts=list(previous.artifacts),
+            evidence=list(previous.evidence),
+            status=TaskStatus.RUNNING,
+        )
+
+    def _finish_reuse(
+        self,
+        task: TaskState,
+        resolution: ContextResolution,
+    ) -> TaskRunResult:
+        evidence: list[EvidenceItem] = []
+        artifacts: list[SequenceArtifact] = []
+        if resolution.selected_article is not None:
+            task.selected_pmid = resolution.selected_article.pmid
+            record = resolution.reused_evidence[0]
+            evidence.append(
+                EvidenceItem(
+                    step_id=record.step_id,
+                    tool_name=record.tool_name,
+                    source=record.source,
+                    data=resolution.selected_article,
+                )
+            )
+        if resolution.selected_sequence is not None:
+            artifacts.append(resolution.selected_sequence)
+            task.sequence_accession = resolution.selected_sequence.accession
+
+        task.status = TaskStatus.COMPLETED
+        task.pending_clarification = None
+        self.task_repository.save(task)
+        logger.info("agent_turn_reused_context")
+        return TaskRunResult(
+            task_id=task.task_id,
+            status=task.status,
+            evidence=evidence,
+            artifacts=artifacts,
+            steps_executed=0,
+        )
 
     async def _execute_plan(
         self,
@@ -207,6 +319,15 @@ class AgentRuntime:
             isinstance(item, SequenceArtifact) for item in data
         ):
             return []
+        task.evidence.append(
+            EvidenceRecord(
+                step_id=step.step_id,
+                tool_name=step.tool_name,
+                source=result.source,
+                data=self._evidence_data(data),
+                retrieved_at=result.retrieved_at,
+            )
+        )
         return [
             EvidenceItem(
                 step_id=step.step_id,
@@ -224,13 +345,17 @@ class AgentRuntime:
         else:
             records = [data]
 
+        articles: list[LiteratureArticle] = []
         for record in records:
             if isinstance(record, GeneRecord):
                 task.active_gene = record.official_symbol
                 task.species = record.species
             elif isinstance(record, LiteratureArticle):
+                articles.append(record)
                 if record.pmid not in task.pmids:
                     task.pmids.append(record.pmid)
+        if len(articles) == 1:
+            task.selected_pmid = articles[0].pmid
 
         pmids = getattr(data, "pmids", None)
         if isinstance(pmids, list):
@@ -245,6 +370,14 @@ class AgentRuntime:
                     normalized = str(pmid)
                     if normalized not in task.pmids:
                         task.pmids.append(normalized)
+
+    @staticmethod
+    def _evidence_data(data: Any) -> Any:
+        if isinstance(data, BaseModel):
+            return data.model_dump(mode="json")
+        if isinstance(data, list) and all(isinstance(item, BaseModel) for item in data):
+            return [item.model_dump(mode="json") for item in data]
+        return data
 
     @staticmethod
     def _extract_artifacts(data: Any) -> list[SequenceArtifact]:
@@ -306,6 +439,13 @@ class AgentRuntime:
         task.status = TaskStatus.WAITING_FOR_CLARIFICATION
         task.pending_clarification = question
         self.task_repository.save(task)
+        if self.session_repository is not None:
+            self.session_repository.add_message(
+                session_id=task.session_id,
+                role="assistant",
+                content=question,
+                task_id=task.task_id,
+            )
         logger.info("agent_turn_waiting_for_clarification")
         return TaskRunResult(
             task_id=task.task_id,

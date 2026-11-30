@@ -224,15 +224,16 @@ T02 起，以下结构由 `bioinsight.domain.models` 统一定义，业务模块
 
 | 模型 | 关键字段 | 默认/约束 |
 |---|---|---|
-| `TaskState` | `session_id`、`task_id`、`user_intent`、`active_gene`、`species`、`pmids`、`selected_pmid`、`sequence_accession`、`artifacts`、`steps`、`pending_clarification`、`step_count`、`status` | `species=human`、`step_count=0`、`status=created` |
+| `TaskState` | `session_id`、`task_id`、`user_intent`、`active_gene`、`species`、`pmids`、`selected_pmid`、`sequence_accession`、`artifacts`、`steps`、`evidence`、`pending_clarification`、`step_count`、`status` | `species=human`、`step_count=0`、`status=created` |
 | `PlanStep` | `step_id`、`tool_name`、`arguments`、`description`、`depends_on`、`status` | `status=pending` |
+| `EvidenceRecord` | `step_id`、`tool_name`、`source`、`data`、`retrieved_at` | 持久化工具证据，供多轮追问复用 |
 | `ToolError` | `code`、`message`、`retryable`、`suggestions` | `retryable` 由错误码自动推导 |
 | `ToolResult[T]` | `ok`、`data`、`error`、`source`、`retrieved_at` | 成功结果不得带 error，失败结果必须带 error |
 | `LiteratureArticle` | `pmid`、`title`、`journal`、`publication_date`、`doi`、`abstract`、`abstract_available`、`source_url` | PMID 必须为数字；缺少摘要时 `abstract_available=false` |
 | `GeneRecord` | `gene_id`、`official_symbol`、`species`、`aliases`、`source_url` | `species=human` |
 | `SequenceArtifact` | `accession`、`sequence_type`、`species`、`length`、`artifact_path`、`source_url`、`checksum`、`retrieved_at` | 不包含完整序列正文 |
 
-所有领域模型均禁止未知字段，避免工具或 LLM 传入未声明数据。TaskState.steps 从 T11 起持久化计划步骤及其 pending/running/completed/failed/skipped 状态。
+所有领域模型均禁止未知字段，避免工具或 LLM 传入未声明数据。`TaskState.steps` 从 T11 起持久化计划步骤及其 pending/running/completed/failed/skipped 状态；`TaskState.evidence` 从 T12 起保存可复用的工具证据。
 
 ## 状态枚举
 

@@ -608,13 +608,13 @@ python -m pytest tests/unit/test_agent_runtime.py tests/integration/test_single_
 
 **主要工作：**
 
-- [ ] 先写测试，覆盖选中的 PMID、多个 PMID 的序数引用、上一轮序列和物种切换。
-- [ ] 运行测试确认失败。
-- [ ] 实现 `ContextResolver`，从 `TaskState` 和仓储读取活动实体。
-- [ ] “刚才那篇”优先使用 `selected_pmid`；多个候选时返回澄清。
-- [ ] 追问翻译时复用已保存的摘要 artifact，不重新检索。
-- [ ] 物种切换时保留原基因符号，并重新执行基因解析。
-- [ ] 运行测试确认通过。
+- [x] 先写测试，覆盖选中的 PMID、多个 PMID 的序数引用、上一轮序列和物种切换。
+- [x] 运行测试确认失败。
+- [x] 实现 `ContextResolver`，从 `TaskState` 和仓储读取活动实体。
+- [x] “刚才那篇”优先使用 `selected_pmid`；多个候选时返回澄清。
+- [x] 追问翻译时复用已保存的摘要 artifact，不重新检索。
+- [x] 物种切换时保留原基因符号，并重新执行基因解析。
+- [x] 运行测试确认通过。
 
 **验证命令：**
 

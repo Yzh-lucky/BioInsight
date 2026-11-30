@@ -57,6 +57,16 @@ class PlanStep(DomainModel):
     status: StepStatus = StepStatus.PENDING
 
 
+class EvidenceRecord(DomainModel):
+    """Persisted evidence emitted by one executed plan step."""
+
+    step_id: str = Field(min_length=1)
+    tool_name: str = Field(min_length=1)
+    source: str = Field(min_length=1)
+    data: Any
+    retrieved_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
 class LiteratureArticle(DomainModel):
     """Metadata and abstract for one PubMed article."""
 
@@ -111,6 +121,7 @@ class TaskState(DomainModel):
     sequence_accession: str | None = None
     artifacts: list[SequenceArtifact] = Field(default_factory=list)
     steps: list[PlanStep] = Field(default_factory=list)
+    evidence: list[EvidenceRecord] = Field(default_factory=list)
     pending_clarification: str | None = None
     step_count: int = Field(default=0, ge=0)
     status: TaskStatus = TaskStatus.CREATED

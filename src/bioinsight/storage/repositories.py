@@ -95,6 +95,18 @@ class TaskRepository:
             return None
         return TaskState.model_validate(record.state_json)
 
+    def get_latest_for_session(self, session_id: str) -> TaskState | None:
+        statement = (
+            select(TaskRecord)
+            .where(TaskRecord.session_id == session_id)
+            .order_by(TaskRecord.updated_at.desc(), TaskRecord.created_at.desc())
+            .limit(1)
+        )
+        record = self.session.scalar(statement)
+        if record is None:
+            return None
+        return TaskState.model_validate(record.state_json)
+
 
 class ToolCallRepository:
     def __init__(self, session: Session) -> None:

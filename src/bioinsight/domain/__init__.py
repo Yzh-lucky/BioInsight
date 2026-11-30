@@ -1,5 +1,6 @@
 from bioinsight.domain.enums import SequenceType, StepStatus, TaskStatus
 from bioinsight.domain.models import (
+    EvidenceRecord,
     GeneRecord,
     LiteratureArticle,
     PlanStep,
@@ -10,6 +11,7 @@ from bioinsight.domain.models import (
 )
 
 __all__ = [
+    "EvidenceRecord",
     "GeneRecord",
     "LiteratureArticle",
     "PlanStep",

@@ -35,6 +35,7 @@ TaskState
   sequence_accession
   artifacts
   steps
+  evidence
   pending_clarification
   step_count
   status
@@ -44,6 +45,7 @@ TaskState
 
 ```text
 Session
+  -> Context Resolver
   -> Intent Parser
   -> Entity Resolver
   -> Planner
