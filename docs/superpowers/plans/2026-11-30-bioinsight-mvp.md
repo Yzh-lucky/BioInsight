@@ -456,14 +456,14 @@ python -m pytest tests/unit/tools/test_ncbi_gene.py -v
 
 **主要工作：**
 
-- [ ] 先写测试，覆盖有效 Gene ID、多转录本、序列下载成功和下载失败。
-- [ ] 运行测试确认失败。
-- [ ] 先完成一次真实 NCBI 序列接口 spike，确认从 Gene ID 到 RefSeq transcript 的可用链路。
-- [ ] 记录选中的 RefSeq accession、选择规则和无法判定 canonical transcript 时的返回策略。
-- [ ] 实现 `NCBISequenceTool.get_sequence()`。
-- [ ] 将 FASTA 写入 `ArtifactStore`，返回 accession、长度、来源 URL、checksum。
-- [ ] 默认不把完整序列放入 LLM 上下文。
-- [ ] 运行测试确认通过。
+- [x] 先写测试，覆盖有效 Gene ID、多转录本、序列下载成功和下载失败。
+- [x] 运行测试确认失败。
+- [x] 先完成一次真实 NCBI 序列接口 spike，确认从 Gene ID 到 RefSeq transcript 的可用链路。
+- [x] 记录选中的 RefSeq accession、选择规则和无法判定 canonical transcript 时的返回策略。
+- [x] 实现 `NCBISequenceTool.get_sequence()`。
+- [x] 将 FASTA 写入 `ArtifactStore`，返回 accession、长度、来源 URL、checksum。
+- [x] 默认不把完整序列放入 LLM 上下文。
+- [x] 运行测试确认通过。
 
 **验证命令：**
 

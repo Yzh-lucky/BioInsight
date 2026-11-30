@@ -10,7 +10,9 @@ from bioinsight.domain.models import GeneRecord, ToolResult
 from bioinsight.domain.models import ToolError as ToolErrorPayload
 from bioinsight.tools.base import ToolContext
 
-_SPECIES_ORGANISMS = {
+type SupportedSpecies = Literal["human", "mouse"]
+
+SPECIES_ORGANISMS: dict[SupportedSpecies, str] = {
     "human": "Homo sapiens",
     "mouse": "Mus musculus",
 }
@@ -21,7 +23,7 @@ class NCBIGeneInput(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     gene_symbol: str = Field(min_length=1, pattern=r"^[A-Za-z0-9_.-]+$")
-    species: Literal["human", "mouse"] = "human"
+    species: SupportedSpecies = "human"
 
 
 class _RequestFailure(Exception):
@@ -78,7 +80,7 @@ class NCBIGeneTool:
                     **self._base_params(),
                     "term": (
                         f"{arguments.gene_symbol}[Gene Name] AND "
-                        f"{_SPECIES_ORGANISMS[arguments.species]}[Organism]"
+                        f"{SPECIES_ORGANISMS[arguments.species]}[Organism]"
                     ),
                     "retmax": "10",
                 },

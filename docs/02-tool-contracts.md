@@ -184,6 +184,25 @@ https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi
 
 完整序列不直接返回给模型。
 
+### NCBI 序列实现约束
+
+真实 spike（2026-11-30）：
+
+- Gene ID `7157` → ELink 返回 26 个 RefSeq RNA 链接；
+- 最终选择 `NM_000546.6`（TP53 transcript variant 1）；
+- 真实 FASTA 序列长度为 `2512`；
+- FASTA SHA-256 为 `sha256:b29a603f664c8853c80d7550de1db1cf859f9d987a78c0fd81029543ac3fb318`。
+
+转录本选择规则：
+
+1. 只考虑 `NM_` 开头的 curated RefSeq mRNA；
+2. 优先标题包含 `transcript variant 1` 的转录本；
+3. 多个 variant 1 时，选择基础 accession 数字最小者作为确定性 tie-break；
+4. 没有 variant 1 且存在多个 `NM_` 时返回 `AMBIGUOUS_ENTITY` 和候选列表；
+5. 没有 `NM_` 转录本时返回 `NOT_FOUND`。
+
+FASTA 写入 `ARTIFACT_DIR/sequences/<accession>.fasta`，工具结果只返回 accession、长度、artifact 路径、来源 URL、checksum 和检索时间，不返回完整序列正文。
+
 ## 统一错误码
 
 ```text

@@ -1,0 +1,19 @@
+{
+  "header": {
+    "type": "elink",
+    "version": "0.3"
+  },
+  "linksets": [
+    {
+      "dbfrom": "gene",
+      "ids": ["7157"],
+      "linksetdbs": [
+        {
+          "dbto": "nuccore",
+          "linkname": "gene_nuccore_refseqrna",
+          "links": ["1808862652", "1889514023", "2246031143"]
+        }
+      ]
+    }
+  ]
+}
