@@ -1,0 +1,586 @@
+import re
+from collections.abc import Callable
+from typing import Any
+from uuid import uuid4
+
+from pydantic import BaseModel
+
+from bioinsight.agent.context import ContextResolution, ContextResolver
+from bioinsight.agent.intent import IntentParser
+from bioinsight.agent.planner import ExecutionPlan, Planner
+from bioinsight.agent.state import EvidenceItem, RuntimeIssue, TaskRunResult
+from bioinsight.config import Settings
+from bioinsight.core.errors import BioInsightError, ErrorCode
+from bioinsight.domain.enums import StepStatus, TaskStatus
+from bioinsight.domain.models import (
+    EvidenceRecord,
+    GeneRecord,
+    LiteratureArticle,
+    PlanStep,
+    SequenceArtifact,
+    TaskState,
+    ToolResult,
+)
+from bioinsight.llm.gateway import LLMGateway
+from bioinsight.observability.logging import get_logger, log_context
+from bioinsight.storage.repositories import SessionRepository, TaskRepository, ToolCallRepository
+from bioinsight.tools.base import ToolContext
+from bioinsight.tools.executor import ToolExecutor
+from bioinsight.tools.registry import ToolRegistry
+
+logger = get_logger(__name__)
+_OUTPUT_REFERENCE_PATTERN = re.compile(r"^\$\{?([A-Za-z0-9_-]+)\.([A-Za-z0-9_.-]+)\}?$")
+
+
+class _EmptyDependencyOutput(Exception):
+    pass
+
+
+class AgentRuntime:
+    """Bounded state machine coordinating planning, tools, and multi-turn context."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        gateway: LLMGateway,
+        registry: ToolRegistry,
+        task_repository: TaskRepository,
+        tool_call_repository: ToolCallRepository,
+        session_repository: SessionRepository | None = None,
+        context_resolver: ContextResolver | None = None,
+        retry_backoff_seconds: float = 0.1,
+        trace_id_factory: Callable[[], str] = lambda: uuid4().hex,
+    ) -> None:
+        self.settings = settings
+        self.registry = registry
+        self.task_repository = task_repository
+        self.tool_call_repository = tool_call_repository
+        self.session_repository = session_repository
+        self.context_resolver = context_resolver or (
+            ContextResolver(task_repository, session_repository)
+            if session_repository is not None
+            else None
+        )
+        self.intent_parser = IntentParser(gateway)
+        self.planner = Planner(gateway, registry)
+        self.executor = ToolExecutor(
+            settings,
+            registry=registry,
+            tool_call_repository=tool_call_repository,
+            retry_backoff_seconds=retry_backoff_seconds,
+        )
+        self._trace_id_factory = trace_id_factory
+
+    async def run_turn(
+        self,
+        *,
+        session_id: str,
+        task_id: str,
+        user_message: str,
+        trace_id: str | None = None,
+    ) -> TaskRunResult:
+        resolved_trace_id = trace_id or self._trace_id_factory()
+        with log_context(
+            trace_id=resolved_trace_id,
+            session_id=session_id,
+            task_id=task_id,
+        ):
+            if self.session_repository is not None:
+                self.session_repository.add_message(
+                    session_id=session_id,
+                    role="user",
+                    content=user_message,
+                    task_id=task_id,
+                )
+
+            task = self._empty_task(session_id, task_id, user_message)
+            try:
+                resolution = (
+                    self.context_resolver.resolve(
+                        session_id=session_id,
+                        task_id=task_id,
+                        user_message=user_message,
+                    )
+                    if self.context_resolver is not None
+                    else ContextResolution(rewritten_message=user_message)
+                )
+                task = self._task_from_context(
+                    session_id=session_id,
+                    task_id=task_id,
+                    user_message=user_message,
+                    resolution=resolution,
+                )
+                self.task_repository.save(task)
+                logger.info("agent_turn_started")
+
+                if resolution.mode == "clarification":
+                    return self._finish_clarification(
+                        task,
+                        resolution.clarification_needed
+                        or "需要补充信息后才能继续执行。",
+                    )
+                if resolution.mode == "reuse_evidence":
+                    return self._finish_reuse(task, resolution)
+
+                intent = await self.intent_parser.parse(
+                    task_id=task_id,
+                    user_message=resolution.rewritten_message,
+                )
+                if self.context_resolver is not None:
+                    intent = self.context_resolver.merge_intent(intent, resolution)
+                if intent.entities.pmid is not None:
+                    task.selected_pmid = intent.entities.pmid
+                if intent.clarification_needed is not None:
+                    return self._finish_clarification(task, intent.clarification_needed)
+
+                plan = await self.planner.create_plan(task_id=task_id, intent=intent)
+                if plan.clarification_needed is not None:
+                    return self._finish_clarification(task, plan.clarification_needed)
+
+                task.steps = self._materialize_steps(plan)
+                self.task_repository.save(task)
+                return await self._execute_plan(task, resolved_trace_id)
+            except BioInsightError as exc:
+                issue = RuntimeIssue(
+                    code=exc.code,
+                    message=exc.message,
+                    retryable=exc.retryable,
+                    details=dict(exc.details),
+                )
+                return self._finish_failure(task, issue)
+            except Exception:
+                logger.exception("agent_turn_failed_unexpectedly")
+                issue = RuntimeIssue(
+                    code=ErrorCode.INTERNAL_ERROR,
+                    message="agent turn failed unexpectedly",
+                )
+                return self._finish_failure(task, issue)
+
+    @staticmethod
+    def _empty_task(session_id: str, task_id: str, user_message: str) -> TaskState:
+        return TaskState(
+            session_id=session_id,
+            task_id=task_id,
+            user_intent=user_message,
+            status=TaskStatus.RUNNING,
+        )
+
+    def _task_from_context(
+        self,
+        *,
+        session_id: str,
+        task_id: str,
+        user_message: str,
+        resolution: ContextResolution,
+    ) -> TaskState:
+        previous = resolution.previous_state
+        if previous is None:
+            return self._empty_task(session_id, task_id, user_message)
+        return TaskState(
+            session_id=session_id,
+            task_id=task_id,
+            user_intent=user_message,
+            active_gene=resolution.gene_symbol or previous.active_gene,
+            species=resolution.species or previous.species,
+            pmids=list(previous.pmids),
+            selected_pmid=resolution.selected_pmid or previous.selected_pmid,
+            sequence_accession=previous.sequence_accession,
+            artifacts=list(previous.artifacts),
+            evidence=list(previous.evidence),
+            status=TaskStatus.RUNNING,
+        )
+
+    def _finish_reuse(
+        self,
+        task: TaskState,
+        resolution: ContextResolution,
+    ) -> TaskRunResult:
+        evidence: list[EvidenceItem] = []
+        artifacts: list[SequenceArtifact] = []
+        if resolution.selected_article is not None:
+            task.selected_pmid = resolution.selected_article.pmid
+            record = resolution.reused_evidence[0]
+            evidence.append(
+                EvidenceItem(
+                    step_id=record.step_id,
+                    tool_name=record.tool_name,
+                    source=record.source,
+                    data=resolution.selected_article,
+                )
+            )
+        if resolution.selected_sequence is not None:
+            artifacts.append(resolution.selected_sequence)
+            task.sequence_accession = resolution.selected_sequence.accession
+
+        task.status = TaskStatus.COMPLETED
+        task.pending_clarification = None
+        self.task_repository.save(task)
+        logger.info("agent_turn_reused_context")
+        return TaskRunResult(
+            task_id=task.task_id,
+            status=task.status,
+            evidence=evidence,
+            artifacts=artifacts,
+            steps_executed=0,
+        )
+
+    async def _execute_plan(
+        self,
+        task: TaskState,
+        trace_id: str,
+    ) -> TaskRunResult:
+        evidence: list[EvidenceItem] = []
+        step_outputs: dict[str, Any] = {}
+        dependency_problem = self._validate_plan_dependencies(task.steps)
+        if dependency_problem is not None:
+            self._skip_pending_from(task, 0)
+            issue = RuntimeIssue(
+                code=ErrorCode.INVALID_MODEL_OUTPUT,
+                message=dependency_problem,
+            )
+            return self._finish_failure(task, issue, evidence=evidence)
+
+        for index, step in enumerate(task.steps):
+            if task.step_count >= self.settings.agent_max_steps:
+                self._skip_pending_from(task, index)
+                issue = RuntimeIssue(
+                    code=ErrorCode.MAX_STEPS_EXCEEDED,
+                    message=(
+                        "agent stopped after reaching the configured maximum of "
+                        f"{self.settings.agent_max_steps} steps"
+                    ),
+                    step_id=step.step_id,
+                )
+                return self._finish_failure(task, issue, evidence=evidence)
+
+            missing = self._incomplete_dependencies(task.steps, step)
+            if missing:
+                self._skip_pending_from(task, index)
+                issue = RuntimeIssue(
+                    code=ErrorCode.INVALID_MODEL_OUTPUT,
+                    message=(
+                        f"step {step.step_id} has incomplete dependency: "
+                        f"{', '.join(missing)}"
+                    ),
+                    step_id=step.step_id,
+                )
+                return self._finish_failure(task, issue, evidence=evidence)
+
+            try:
+                resolved_arguments = self._resolve_arguments(step.arguments, step_outputs)
+                empty_reference = self._first_empty_reference(step.arguments, step_outputs)
+                if empty_reference is not None:
+                    raise _EmptyDependencyOutput(empty_reference)
+            except _EmptyDependencyOutput as exc:
+                self._skip_pending_from(task, index)
+                issue = RuntimeIssue(
+                    code=ErrorCode.NOT_FOUND,
+                    message=f"upstream tool returned empty output for {exc}",
+                    step_id=step.step_id,
+                )
+                return self._finish_failure(task, issue, evidence=evidence)
+            except ValueError as exc:
+                step.status = StepStatus.FAILED
+                self._skip_pending_from(task, index + 1)
+                issue = RuntimeIssue(
+                    code=ErrorCode.INVALID_MODEL_OUTPUT,
+                    message=str(exc),
+                    step_id=step.step_id,
+                )
+                return self._finish_failure(task, issue, evidence=evidence)
+
+            step.status = StepStatus.RUNNING
+            self.task_repository.save(task)
+            result = await self.executor.execute(
+                step.tool_name,
+                resolved_arguments,
+                ToolContext(
+                    trace_id=trace_id,
+                    session_id=task.session_id,
+                    task_id=task.task_id,
+                    step=task.step_count,
+                ),
+            )
+            task.step_count += 1
+
+            if not result.ok:
+                step.status = StepStatus.FAILED
+                self._skip_pending_from(task, index + 1)
+                issue = self._issue_from_tool_result(result, step.step_id)
+                return self._finish_failure(task, issue, evidence=evidence)
+
+            step.status = StepStatus.COMPLETED
+            step_outputs[step.step_id] = result.data
+            evidence.extend(self._capture_success(task, step, result))
+            self.task_repository.save(task)
+
+        task.status = TaskStatus.COMPLETED
+        self.task_repository.save(task)
+        logger.info("agent_turn_completed", extra={"steps_executed": task.step_count})
+        return TaskRunResult(
+            task_id=task.task_id,
+            status=task.status,
+            evidence=evidence,
+            artifacts=task.artifacts,
+            steps_executed=task.step_count,
+        )
+
+    @classmethod
+    def _first_empty_reference(cls, value: Any, step_outputs: dict[str, Any]) -> str | None:
+        if isinstance(value, dict):
+            for item in value.values():
+                result = cls._first_empty_reference(item, step_outputs)
+                if result is not None:
+                    return result
+            return None
+        if isinstance(value, list):
+            for item in value:
+                result = cls._first_empty_reference(item, step_outputs)
+                if result is not None:
+                    return result
+            return None
+        if not isinstance(value, str) or _OUTPUT_REFERENCE_PATTERN.fullmatch(value) is None:
+            return None
+        resolved = cls._resolve_arguments(value, step_outputs)
+        if resolved is None or resolved == "" or resolved == []:
+            return value
+        return None
+
+    @classmethod
+    def _resolve_arguments(cls, value: Any, step_outputs: dict[str, Any]) -> Any:
+        if isinstance(value, dict):
+            return {
+                key: cls._resolve_arguments(item, step_outputs)
+                for key, item in value.items()
+            }
+        if isinstance(value, list):
+            return [cls._resolve_arguments(item, step_outputs) for item in value]
+        if not isinstance(value, str):
+            return value
+
+        match = _OUTPUT_REFERENCE_PATTERN.fullmatch(value)
+        if match is None:
+            return value
+        step_id, field_path = match.groups()
+        if step_id not in step_outputs:
+            raise ValueError(f"unresolved output reference: {value}")
+        current = step_outputs[step_id]
+        for part in field_path.split("."):
+            if isinstance(current, BaseModel):
+                current = current.model_dump(mode="python")
+            if isinstance(current, dict):
+                if part not in current:
+                    raise ValueError(f"unresolved output reference: {value}")
+                current = current[part]
+                continue
+            if isinstance(current, (list, tuple)) and part.isdigit():
+                index = int(part)
+                if index >= len(current):
+                    raise ValueError(f"unresolved output reference: {value}")
+                current = current[index]
+                continue
+            raise ValueError(f"unresolved output reference: {value}")
+        return current
+
+    def _capture_success(
+        self,
+        task: TaskState,
+        step: PlanStep,
+        result: ToolResult[Any],
+    ) -> list[EvidenceItem]:
+        data = result.data
+        if data is None:
+            return []
+
+        artifacts = self._extract_artifacts(data)
+        for artifact in artifacts:
+            if artifact not in task.artifacts:
+                task.artifacts.append(artifact)
+            task.sequence_accession = artifact.accession
+            task.species = artifact.species
+
+        self._update_task_entities(task, data)
+        if isinstance(data, SequenceArtifact):
+            return []
+        if isinstance(data, list) and data and all(
+            isinstance(item, SequenceArtifact) for item in data
+        ):
+            return []
+        task.evidence.append(
+            EvidenceRecord(
+                step_id=step.step_id,
+                tool_name=step.tool_name,
+                source=result.source,
+                data=self._evidence_data(data),
+                retrieved_at=result.retrieved_at,
+            )
+        )
+        return [
+            EvidenceItem(
+                step_id=step.step_id,
+                tool_name=step.tool_name,
+                source=result.source,
+                data=data,
+            )
+        ]
+
+    @staticmethod
+    def _update_task_entities(task: TaskState, data: Any) -> None:
+        records: list[Any]
+        if isinstance(data, list):
+            records = data
+        else:
+            records = [data]
+
+        articles: list[LiteratureArticle] = []
+        for record in records:
+            if isinstance(record, GeneRecord):
+                task.active_gene = record.official_symbol
+                task.species = record.species
+            elif isinstance(record, LiteratureArticle):
+                articles.append(record)
+                if record.pmid not in task.pmids:
+                    task.pmids.append(record.pmid)
+        if len(articles) == 1:
+            task.selected_pmid = articles[0].pmid
+
+        pmids = getattr(data, "pmids", None)
+        if isinstance(pmids, list):
+            for pmid in pmids:
+                normalized = str(pmid)
+                if normalized not in task.pmids:
+                    task.pmids.append(normalized)
+        elif isinstance(data, dict):
+            raw_pmids = data.get("pmids")
+            if isinstance(raw_pmids, list):
+                for pmid in raw_pmids:
+                    normalized = str(pmid)
+                    if normalized not in task.pmids:
+                        task.pmids.append(normalized)
+
+    @staticmethod
+    def _evidence_data(data: Any) -> Any:
+        if isinstance(data, BaseModel):
+            return data.model_dump(mode="json")
+        if isinstance(data, list) and all(isinstance(item, BaseModel) for item in data):
+            return [item.model_dump(mode="json") for item in data]
+        return data
+
+    @staticmethod
+    def _extract_artifacts(data: Any) -> list[SequenceArtifact]:
+        if isinstance(data, SequenceArtifact):
+            return [data]
+        if isinstance(data, list):
+            return [
+                item
+                for item in data
+                if isinstance(item, SequenceArtifact)
+            ]
+        return []
+
+    @staticmethod
+    def _materialize_steps(plan: ExecutionPlan) -> list[PlanStep]:
+        return [
+            PlanStep(
+                step_id=step.step_id,
+                tool_name=step.tool_name,
+                arguments=step.args,
+                description=step.purpose,
+                depends_on=step.depends_on,
+                status=StepStatus.PENDING,
+            )
+            for step in plan.steps
+        ]
+
+    @staticmethod
+    def _validate_plan_dependencies(steps: list[PlanStep]) -> str | None:
+        seen: set[str] = set()
+        for step in steps:
+            if step.step_id in seen:
+                return f"duplicate plan step_id: {step.step_id}"
+            for dependency in step.depends_on:
+                if dependency not in seen:
+                    return (
+                        f"step {step.step_id} has unknown or incomplete dependency: "
+                        f"{dependency}"
+                    )
+            seen.add(step.step_id)
+        return None
+
+    @staticmethod
+    def _incomplete_dependencies(steps: list[PlanStep], current: PlanStep) -> list[str]:
+        statuses = {step.step_id: step.status for step in steps}
+        return [
+            dependency
+            for dependency in current.depends_on
+            if statuses.get(dependency) is not StepStatus.COMPLETED
+        ]
+
+    @staticmethod
+    def _skip_pending_from(task: TaskState, start_index: int) -> None:
+        for step in task.steps[start_index:]:
+            if step.status is not StepStatus.COMPLETED:
+                step.status = StepStatus.SKIPPED
+
+    def _finish_clarification(self, task: TaskState, question: str) -> TaskRunResult:
+        task.status = TaskStatus.WAITING_FOR_CLARIFICATION
+        task.pending_clarification = question
+        self.task_repository.save(task)
+        if self.session_repository is not None:
+            self.session_repository.add_message(
+                session_id=task.session_id,
+                role="assistant",
+                content=question,
+                task_id=task.task_id,
+            )
+        logger.info("agent_turn_waiting_for_clarification")
+        return TaskRunResult(
+            task_id=task.task_id,
+            status=task.status,
+            artifacts=task.artifacts,
+            clarification_needed=question,
+            steps_executed=task.step_count,
+        )
+
+    def _finish_failure(
+        self,
+        task: TaskState,
+        issue: RuntimeIssue,
+        *,
+        evidence: list[EvidenceItem] | None = None,
+    ) -> TaskRunResult:
+        task.status = TaskStatus.FAILED
+        self.task_repository.save(task)
+        logger.info(
+            "agent_turn_failed",
+            extra={"error_code": issue.code.value},
+        )
+        return TaskRunResult(
+            task_id=task.task_id,
+            status=task.status,
+            evidence=evidence or [],
+            artifacts=task.artifacts,
+            errors=[issue],
+            steps_executed=task.step_count,
+        )
+
+    @staticmethod
+    def _issue_from_tool_result(
+        result: ToolResult[Any],
+        step_id: str,
+    ) -> RuntimeIssue:
+        error = result.error
+        if error is None:
+            return RuntimeIssue(
+                code=ErrorCode.INTERNAL_ERROR,
+                message="tool returned a failed result without an error",
+                step_id=step_id,
+            )
+        return RuntimeIssue(
+            code=error.code,
+            message=error.message,
+            step_id=step_id,
+            retryable=error.retryable,
+            suggestions=error.suggestions,
+        )

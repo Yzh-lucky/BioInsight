@@ -1,0 +1,91 @@
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from bioinsight.agent.answers import AnswerCitation
+from bioinsight.agent.state import EvidenceItem
+from bioinsight.domain.enums import TaskStatus
+from bioinsight.domain.models import PlanStep, SequenceArtifact
+
+
+class APIModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class HealthResponse(APIModel):
+    status: Literal["ok"] = "ok"
+    environment: str = Field(min_length=1)
+
+
+class SessionCreateResponse(APIModel):
+    session_id: str = Field(min_length=1)
+
+
+class MessageRequest(APIModel):
+    message: str = Field(min_length=1)
+
+
+class APIErrorDetail(APIModel):
+    code: str = Field(min_length=1)
+    message: str = Field(min_length=1)
+    retryable: bool = False
+    details: dict[str, Any] = Field(default_factory=dict)
+    suggestions: list[str] = Field(default_factory=list)
+
+
+class ErrorResponse(APIModel):
+    error: APIErrorDetail
+
+
+class MessageResponse(APIModel):
+    session_id: str = Field(min_length=1)
+    task_id: str = Field(min_length=1)
+    status: TaskStatus
+    answer: str | None = None
+    answer_status: Literal["complete", "partial", "failed", "no_evidence"] | None = None
+    citations: list[AnswerCitation] = Field(default_factory=list)
+    evidence: list[EvidenceItem] = Field(default_factory=list)
+    artifacts: list[SequenceArtifact] = Field(default_factory=list)
+    errors: list[APIErrorDetail] = Field(default_factory=list)
+    clarification_needed: str | None = None
+
+
+class ToolCallTrace(APIModel):
+    tool_call_id: int
+    trace_id: str
+    tool_name: str
+    tool_input: dict[str, Any]
+    tool_output_summary: dict[str, Any] | None = None
+    status: str
+    error_code: str | None = None
+    latency_ms: float | None = None
+    retry_count: int = 0
+    created_at: datetime
+
+
+class LLMUsageTrace(APIModel):
+    usage_id: int
+    model_name: str
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+    latency_ms: float
+    request_id: str | None = None
+    created_at: datetime
+
+
+class MessageTrace(APIModel):
+    message_id: int
+    role: str
+    content: str
+    created_at: datetime
+
+
+class TaskTraceResponse(APIModel):
+    task_id: str = Field(min_length=1)
+    status: TaskStatus
+    steps: list[PlanStep] = Field(default_factory=list)
+    tool_calls: list[ToolCallTrace] = Field(default_factory=list)
+    llm_usage: list[LLMUsageTrace] = Field(default_factory=list)
+    messages: list[MessageTrace] = Field(default_factory=list)

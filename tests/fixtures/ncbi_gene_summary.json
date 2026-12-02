@@ -1,0 +1,23 @@
+{
+  "header": {
+    "type": "esummary",
+    "version": "0.3"
+  },
+  "result": {
+    "uids": ["7157", "22059"],
+    "7157": {
+      "uid": "7157",
+      "name": "TP53",
+      "description": "tumor protein p53",
+      "scientificname": "Homo sapiens",
+      "otheraliases": "P53, BCC7, LFS1, TRP53"
+    },
+    "22059": {
+      "uid": "22059",
+      "name": "Trp53",
+      "description": "transformation related protein 53",
+      "scientificname": "Mus musculus",
+      "otheraliases": "P53, Tp53, bbl, bfy"
+    }
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "header": {
+    "type": "esummary",
+    "version": "0.3"
+  },
+  "result": {
+    "uids": ["12345678", "23456789"],
+    "12345678": {
+      "uid": "12345678",
+      "title": "TP53 in cancer",
+      "fulljournalname": "Nature",
+      "pubdate": "2026 Nov 20",
+      "articleids": [
+        {"idtype": "doi", "value": "10.1000/test"}
+      ],
+      "source": "Nature"
+    },
+    "23456789": {
+      "uid": "23456789",
+      "title": "TP53 pathway review",
+      "source": "Journal of Cancer Research",
+      "pubdate": "2025",
+      "elocationid": "doi: 10.1000/second"
+    }
+  }
+}
