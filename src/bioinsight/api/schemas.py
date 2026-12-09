@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from bioinsight.agent.answers import AnswerCitation
 from bioinsight.agent.state import EvidenceItem
 from bioinsight.domain.enums import TaskStatus
-from bioinsight.domain.models import PlanStep, SequenceArtifact
+from bioinsight.domain.models import PlanStep, SequenceArtifact, TaskState
 
 
 class APIModel(BaseModel):
@@ -20,6 +20,40 @@ class HealthResponse(APIModel):
 
 class SessionCreateResponse(APIModel):
     session_id: str = Field(min_length=1)
+
+
+class SessionSummary(APIModel):
+    session_id: str = Field(min_length=1)
+    title: str = Field(min_length=1)
+    preview: str | None = None
+    created_at: datetime
+    updated_at: datetime
+    message_count: int = Field(ge=0)
+    task_count: int = Field(ge=0)
+    latest_task_id: str | None = None
+    latest_task_status: TaskStatus | None = None
+
+
+class SessionListResponse(APIModel):
+    sessions: list[SessionSummary] = Field(default_factory=list)
+
+
+class SessionHistoryMessage(APIModel):
+    message_id: int
+    role: str = Field(min_length=1)
+    content: str = Field(min_length=1)
+    task_id: str | None = None
+    created_at: datetime
+
+
+class SessionDetailResponse(APIModel):
+    session_id: str = Field(min_length=1)
+    title: str = Field(min_length=1)
+    preview: str | None = None
+    created_at: datetime
+    updated_at: datetime
+    messages: list[SessionHistoryMessage] = Field(default_factory=list)
+    tasks: list[TaskState] = Field(default_factory=list)
 
 
 class MessageRequest(APIModel):

@@ -1,0 +1,1330 @@
+const API_BASE = '';
+const state = {
+  sessionId: null,
+  taskId: null,
+  messages: [],
+  latestPayload: null,
+  taskState: null,
+  trace: null,
+  busy: false,
+  activeTab: 'evidence',
+  sessionStatus: null,
+  sessions: [],
+  historyLoading: false,
+  historyError: null,
+  historyRequestId: 0,
+  taskTitleText: null,
+};
+
+const els = {
+  appWindow: document.getElementById('appWindow'),
+  workspace: document.getElementById('workspace'),
+  newSessionButton: document.getElementById('newSessionButton'),
+  menuNewSession: document.getElementById('menuNewSession'),
+  menuCopySession: document.getElementById('menuCopySession'),
+  menuToggleLeft: document.getElementById('menuToggleLeft'),
+  menuToggleRight: document.getElementById('menuToggleRight'),
+  menuFocusInput: document.getElementById('menuFocusInput'),
+  menuAbout: document.getElementById('menuAbout'),
+  sessionTitle: document.getElementById('sessionTitle'),
+  sessionMeta: document.getElementById('sessionMeta'),
+  sessionShort: document.getElementById('sessionShort'),
+  taskIdLabel: document.getElementById('taskIdLabel'),
+  taskTitle: document.getElementById('taskTitle'),
+  taskBadges: document.getElementById('taskBadges'),
+  copyTaskButton: document.getElementById('copyTaskButton'),
+  messageList: document.getElementById('messageList'),
+  conversationScroll: document.getElementById('conversationScroll'),
+  composer: document.getElementById('composer'),
+  promptInput: document.getElementById('promptInput'),
+  sendButton: document.getElementById('sendButton'),
+  contextTags: document.getElementById('contextTags'),
+  composerHint: document.getElementById('composerHint'),
+  evidenceTab: document.getElementById('evidenceTab'),
+  traceTab: document.getElementById('traceTab'),
+  evidenceTabCount: document.getElementById('evidenceTabCount'),
+  traceTabCount: document.getElementById('traceTabCount'),
+  panelEvidence: document.getElementById('panel-evidence'),
+  panelTrace: document.getElementById('panel-trace'),
+  evidenceInspector: document.getElementById('evidenceInspector'),
+  traceInspector: document.getElementById('traceInspector'),
+  traceButton: document.getElementById('loadTraceButton'),
+  collapseLeft: document.getElementById('collapseLeft'),
+  restoreLeft: document.getElementById('restoreLeft'),
+  collapseRight: document.getElementById('collapseRight'),
+  restoreRight: document.getElementById('restoreRight'),
+  toast: document.getElementById('toast'),
+  historyList: document.getElementById('sessionHistory'),
+  historyCount: document.getElementById('historyCount'),
+};
+
+class ApiError extends Error {
+  constructor(code, message, retryable = false, status = 0) {
+    super(message);
+    this.name = 'ApiError';
+    this.code = code;
+    this.retryable = retryable;
+    this.status = status;
+  }
+}
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#039;');
+}
+
+function safeUrl(value) {
+  try {
+    const url = new URL(String(value || ''), window.location.origin);
+    return ['http:', 'https:'].includes(url.protocol) ? url.href : '';
+  } catch {
+    return '';
+  }
+}
+
+function shortId(value, length = 10) {
+  const text = String(value || '—');
+  return text.length > length ? `${text.slice(0, length)}…` : text;
+}
+
+function formatTime(value) {
+  if (!value) return '时间未知';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return new Intl.DateTimeFormat('zh-CN', {
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+    hour12: false,
+  }).format(date);
+}
+
+function escapeAttribute(value) {
+  return escapeHtml(value).replaceAll('`', '&#096;');
+}
+
+async function requestJSON(path, options = {}) {
+  let response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      ...options,
+      headers: {
+        Accept: 'application/json',
+        ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(options.headers || {}),
+      },
+    });
+  } catch (error) {
+    throw new ApiError('NETWORK_ERROR', `无法连接 BioInsight API：${error.message}`, true, 0);
+  }
+  let payload = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+  if (!response.ok) {
+    const detail = payload?.error || {};
+    throw new ApiError(
+      detail.code || `HTTP_${response.status}`,
+      detail.message || `API 请求失败：${response.status}`,
+      Boolean(detail.retryable),
+      response.status,
+    );
+  }
+  return payload;
+}
+
+function showToast(message) {
+  els.toast.textContent = message;
+  els.toast.classList.add('visible');
+  clearTimeout(showToast.timer);
+  showToast.timer = setTimeout(() => els.toast.classList.remove('visible'), 2400);
+}
+
+async function copyText(text, label) {
+  if (!text) {
+    showToast(`${label}尚不可用`);
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    document.execCommand('copy');
+    area.remove();
+  }
+  showToast(`${label}已复制`);
+}
+
+function updateSessionUi() {
+  if (!state.sessionId) {
+    els.sessionTitle.textContent = '正在建立会话';
+    els.sessionMeta.textContent = '连接 BioInsight API';
+    els.sessionShort.textContent = '—';
+    return;
+  }
+  const summary = state.sessions.find((item) => item.session_id === state.sessionId);
+  const title = state.taskTitleText || summary?.title || '当前会话已建立';
+  els.sessionTitle.textContent = title;
+  const statusLabel = TASK_BADGES[state.sessionStatus]?.[0];
+  if (state.taskId) {
+    els.sessionMeta.textContent = statusLabel || '任务已提交';
+  } else if (summary?.message_count) {
+    els.sessionMeta.textContent = `${summary.message_count} 条消息 · 可继续追问`;
+  } else {
+    els.sessionMeta.textContent = '等待第一个研究问题';
+  }
+  els.sessionShort.textContent = shortId(state.sessionId, 6);
+}
+
+
+function formatHistoryTime(value) {
+  if (!value) return '时间未知';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  const now = new Date();
+  const sameDay = date.toDateString() === now.toDateString();
+  if (sameDay) {
+    return new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }).format(date);
+  }
+  if (date.getFullYear() === now.getFullYear()) {
+    return new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(date);
+  }
+  return new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
+}
+
+function historyAnswerStatus(task) {
+  if (!task) return null;
+  if (task.status === 'failed') return 'failed';
+  if (task.status === 'waiting_for_clarification') return null;
+  return (task.evidence?.length || task.artifacts?.length) ? 'complete' : 'no_evidence';
+}
+
+function historyPayloadFromTask(task, message) {
+  return {
+    task_id: task?.task_id || message?.task_id || '',
+    status: task?.status || 'completed',
+    answer: message?.content || null,
+    answer_status: historyAnswerStatus(task),
+    citations: [],
+    evidence: task?.evidence || [],
+    artifacts: task?.artifacts || [],
+    errors: [],
+    clarification_needed: task?.pending_clarification || null,
+  };
+}
+
+function historyMessagesFromDetail(detail) {
+  const tasks = Array.isArray(detail?.tasks) ? detail.tasks : [];
+  const tasksById = new Map(tasks.map((task) => [task.task_id, task]));
+  return (detail?.messages || []).map((message) => {
+    const task = tasksById.get(message.task_id);
+    if (message.role === 'assistant') {
+      return {
+        role: 'assistant',
+        payload: historyPayloadFromTask(task, message),
+        taskId: message.task_id || task?.task_id || '',
+        completedAt: formatTime(message.created_at),
+      };
+    }
+    return {
+      role: message.role,
+      content: message.content,
+      taskId: message.task_id || null,
+    };
+  });
+}
+
+function syncSessionFromHistory(detail) {
+  const tasks = Array.isArray(detail?.tasks) ? detail.tasks : [];
+  const messages = historyMessagesFromDetail(detail);
+  const latestTask = tasks.length ? tasks[tasks.length - 1] : null;
+  const latestAssistant = [...messages].reverse().find((message) => message.role === 'assistant');
+  state.sessionId = detail.session_id;
+  state.messages = messages;
+  state.taskState = latestTask;
+  state.taskId = latestTask?.task_id || latestAssistant?.taskId || null;
+  state.latestPayload = latestAssistant?.payload || null;
+  state.trace = null;
+  state.taskTitleText = detail.title || '新的研究问题';
+  state.sessionStatus = latestTask?.status || null;
+  updateTaskHeader(detail.title || '新的研究问题', state.latestPayload);
+  renderMessages();
+  renderInspector();
+  renderTraceEmpty();
+  updateContextAndStatus();
+  setInspectorTab('evidence');
+}
+
+function renderSessionHistory() {
+  if (!els.historyList) return;
+  const sessions = Array.isArray(state.sessions) ? state.sessions : [];
+  els.historyCount.textContent = String(sessions.length);
+  if (state.historyLoading && !sessions.length) {
+    els.historyList.innerHTML = '<div class="history-empty history-loading">正在加载历史会话…</div>';
+    return;
+  }
+  if (state.historyError && !sessions.length) {
+    els.historyList.innerHTML = `
+      <div class="history-empty history-error">
+        <strong>历史会话加载失败</strong>
+        <span>${escapeHtml(state.historyError.message || '历史服务暂不可用')}</span>
+        <button class="history-retry" type="button" data-history-action="retry">重试</button>
+      </div>`;
+    return;
+  }
+  if (!sessions.length) {
+    els.historyList.innerHTML = '<div class="history-empty">暂无更早会话</div>';
+    return;
+  }
+  els.historyList.innerHTML = sessions.map((session) => {
+    const active = session.session_id === state.sessionId;
+    const status = TASK_BADGES[session.latest_task_status]?.[0] || (session.task_count ? '已保存' : '空白会话');
+    const count = Number(session.message_count || 0);
+    const meta = `${formatHistoryTime(session.updated_at)} · ${count} 条消息${session.task_count ? ` · ${status}` : ''}`;
+    return `
+      <button class="session-row history-row${active ? ' active' : ''}" type="button" data-session-id="${escapeAttribute(session.session_id)}"${active ? ' aria-current="page"' : ''}${state.historyLoading ? ' disabled' : ''}>
+        <span class="session-state"></span>
+        <div class="session-copy">
+          <div class="session-title">${escapeHtml(session.title || '新的研究问题')}</div>
+          <div class="session-meta">${escapeHtml(meta)}</div>
+        </div>
+        <span class="session-shortcut">${escapeHtml(shortId(session.session_id, 6))}</span>
+      </button>`;
+  }).join('');
+}
+
+async function loadSessions({ quiet = true } = {}) {
+  state.historyLoading = true;
+  state.historyError = null;
+  renderSessionHistory();
+  try {
+    const payload = await requestJSON('/sessions');
+    state.sessions = Array.isArray(payload?.sessions) ? payload.sessions : [];
+    return true;
+  } catch (error) {
+    state.historyError = error;
+    if (!quiet) showToast(`历史会话加载失败：${error.code || 'ERROR'}`);
+    return false;
+  } finally {
+    state.historyLoading = false;
+    renderSessionHistory();
+  }
+}
+
+async function openSession(sessionId, { quiet = false } = {}) {
+  if (!sessionId || state.busy) return false;
+  const requestId = ++state.historyRequestId;
+  state.historyLoading = true;
+  state.historyError = null;
+  renderSessionHistory();
+  try {
+    const detail = await requestJSON(`/sessions/${encodeURIComponent(sessionId)}`);
+    if (requestId !== state.historyRequestId) return false;
+    syncSessionFromHistory(detail);
+    if (!quiet) showToast('已切换会话');
+    return true;
+  } catch (error) {
+    if (requestId === state.historyRequestId) {
+      state.historyError = error;
+      if (!quiet) showToast(`会话加载失败：${error.code || 'ERROR'}`);
+    }
+    return false;
+  } finally {
+    if (requestId === state.historyRequestId) {
+      state.historyLoading = false;
+      renderSessionHistory();
+    }
+  }
+}
+
+
+function setBusy(busy) {
+  state.busy = busy;
+  els.composer.classList.toggle('is-busy', busy);
+  els.promptInput.disabled = busy || !state.sessionId;
+  els.sendButton.disabled = busy || !state.sessionId || !els.promptInput.value.trim();
+  els.newSessionButton.disabled = busy;
+  els.menuNewSession.disabled = busy;
+  els.composerHint.textContent = busy ? 'Agent 正在检索并核验来源…' : 'Enter 发送 · Shift+Enter 换行';
+}
+
+function setInspectorTab(tab) {
+  state.activeTab = tab;
+  [els.evidenceTab, els.traceTab].forEach((button) => {
+    const active = button.dataset.tab === tab;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-selected', String(active));
+  });
+  els.panelEvidence.hidden = tab !== 'evidence';
+  els.panelTrace.hidden = tab !== 'trace';
+}
+
+function syncComposerScroll() {
+  // 输入框高度固定，只露出最后一行；更早的内容向上隐藏，滚动位置钉在底部
+  els.promptInput.scrollTop = els.promptInput.scrollHeight;
+}
+
+function positionMenuPopover(menu) {
+  const popover = menu.querySelector('.menu-popover');
+  if (!popover) return;
+  const rect = menu.getBoundingClientRect();
+  const popoverWidth = popover.offsetWidth || 240;
+  const viewportWidth = window.innerWidth;
+  // 默认左对齐 summary，留出视口右侧空间
+  let left = rect.left;
+  if (left + popoverWidth > viewportWidth - 8) {
+    left = Math.max(8, viewportWidth - popoverWidth - 8);
+  }
+  popover.style.top = `${rect.bottom + 8}px`;
+  popover.style.left = `${left}px`;
+}
+
+function closeMenus() {
+  document.querySelectorAll('.menu-dropdown[open]').forEach((menu) => menu.removeAttribute('open'));
+  document.querySelectorAll('.menu-dropdown').forEach((menu) => {
+    delete menu.dataset.hoverOpened;
+  });
+}
+
+function setupMenus() {
+  document.querySelectorAll('.menu-dropdown').forEach((menu) => {
+    const summary = menu.querySelector('summary');
+    // 接管 details 的默认切换，便于配合悬停联动
+    summary.addEventListener('click', (event) => {
+      event.preventDefault();
+      const hoverOpened = menu.dataset.hoverOpened === '1';
+      delete menu.dataset.hoverOpened;
+      if (hoverOpened) return;
+      const wasOpen = menu.hasAttribute('open');
+      closeMenus();
+      if (!wasOpen) {
+        menu.setAttribute('open', '');
+        positionMenuPopover(menu);
+      }
+    });
+    // 已有菜单展开时，滑到相邻菜单直接切换
+    summary.addEventListener('pointerenter', () => {
+      if (menu.hasAttribute('open') || !document.querySelector('.menu-dropdown[open]')) return;
+      closeMenus();
+      menu.setAttribute('open', '');
+      menu.dataset.hoverOpened = '1';
+      positionMenuPopover(menu);
+    });
+  });
+  // 窗口尺寸变化时重新定位已打开的菜单
+  window.addEventListener('resize', () => {
+    document.querySelectorAll('.menu-dropdown[open]').forEach(positionMenuPopover);
+  });
+}
+
+async function init() {
+  if (window.GlowBorder && els.appWindow) {
+    const radius = parseFloat(getComputedStyle(els.appWindow).borderTopLeftRadius) || 16;
+    window.GlowBorder.mount(els.appWindow, { borderRadius: radius });
+  }
+  if (window.RippleButton) {
+    window.RippleButton.init('.command-button, .send-button, .prompt-shortcut, .toolbar-button, .trace-action, .download-button');
+  }
+  bindEvents();
+  renderWelcome();
+  renderInspectorEmpty();
+  renderTraceEmpty();
+  try {
+    await requestJSON('/health');
+    const historyLoaded = await loadSessions({ quiet: true });
+    if (!historyLoaded) throw state.historyError || new ApiError('HISTORY_LOAD_FAILED', '无法加载会话历史', true);
+    if (state.sessions.length) {
+      const opened = await openSession(state.sessions[0].session_id, { quiet: true });
+      if (!opened) throw state.historyError || new ApiError('SESSION_LOAD_FAILED', '无法打开最近会话', true);
+    } else {
+      await createSession({ quiet: true });
+      if (!state.sessionId) return;
+    }
+    renderSessionHistory();
+    els.promptInput.focus();
+  } catch (error) {
+    renderServiceError(error);
+    setBusy(false);
+  }
+}
+
+const TASK_BADGES = {
+  created: ['已创建', 'info', 'i-info'],
+  running: ['执行中', 'info', 'i-clock'],
+  waiting_for_clarification: ['等待澄清', 'warning', 'i-alert'],
+  completed: ['已完成', 'success', 'i-check'],
+  failed: ['执行失败', 'warning', 'i-alert'],
+  cancelled: ['已取消', 'warning', 'i-alert'],
+};
+
+const ANSWER_BADGES = {
+  complete: ['证据完整', 'success', 'i-check'],
+  partial: ['部分结果', 'warning', 'i-alert'],
+  failed: ['回答失败', 'warning', 'i-alert'],
+  no_evidence: ['无可用证据', 'warning', 'i-info'],
+};
+
+const ANSWER_STATUS_LABELS = {
+  complete: '完整',
+  partial: '部分',
+  failed: '失败',
+  no_evidence: '无证据',
+};
+
+function answerStatusLabel(value) {
+  return ANSWER_STATUS_LABELS[value] || '—';
+}
+
+function badge(label, tone, iconName) {
+  return `<span class="badge ${tone}"><svg class="icon"><use href="#${iconName}"></use></svg>${escapeHtml(label)}</span>`;
+}
+
+function statusBadges(payload) {
+  const task = TASK_BADGES[payload?.status] || ['已完成', 'info', 'i-info'];
+  const answer = ANSWER_BADGES[payload?.answer_status];
+  return [
+    badge(task[0], task[1], task[2]),
+    answer ? badge(answer[0], answer[1], answer[2]) : '',
+  ].join('');
+}
+
+function inlineMarkdown(text) {
+  let html = escapeHtml(text);
+  html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
+  html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (match, label, url) => {
+    const safe = safeUrl(url);
+    return safe
+      ? `<a href="${escapeAttribute(safe)}" target="_blank" rel="noopener noreferrer">${label}</a>`
+      : label;
+  });
+  html = html.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (match, prefix, url) => {
+    const safe = safeUrl(url);
+    return safe
+      ? `${prefix}<a href="${escapeAttribute(safe)}" target="_blank" rel="noopener noreferrer">${url}</a>`
+      : match;
+  });
+  return html;
+}
+
+function renderMarkdown(text, taskId, citations = []) {
+  const value = String(text || '').trim();
+  if (!value) return '';
+  const lines = value.split(/\r?\n/);
+  const blocks = [];
+  let paragraph = [];
+  let list = [];
+  let ordered = false;
+
+  const flushParagraph = () => {
+    if (!paragraph.length) return;
+    blocks.push(`<p>${paragraph.map(inlineMarkdown).join('<br>')}</p>`);
+    paragraph = [];
+  };
+  const flushList = () => {
+    if (!list.length) return;
+    const tag = ordered ? 'ol' : 'ul';
+    blocks.push(`<${tag}>${list.map((item) => `<li>${inlineMarkdown(item)}</li>`).join('')}</${tag}>`);
+    list = [];
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      flushParagraph();
+      flushList();
+      continue;
+    }
+    const bullet = trimmed.match(/^[-*]\s+(.+)$/);
+    const numbered = trimmed.match(/^\d+\.\s+(.+)$/);
+    if (bullet || numbered) {
+      flushParagraph();
+      const nextOrdered = Boolean(numbered);
+      if (list.length && ordered !== nextOrdered) flushList();
+      ordered = nextOrdered;
+      list.push((bullet || numbered)[1]);
+      continue;
+    }
+    flushList();
+    paragraph.push(trimmed);
+  }
+  flushParagraph();
+  flushList();
+
+  let html = blocks.join('');
+  if (citations.length && taskId) {
+    html = html.replace(/\[(\d+)\]/g, (match, indexText) => {
+      const index = Number(indexText) - 1;
+      const citation = citations[index];
+      if (!citation?.key) return match;
+      const target = evidenceDomId(taskId, citation.key);
+      return `<button class="citation-link" type="button" data-evidence-target="${escapeAttribute(target)}" aria-label="查看引用 ${indexText}">${indexText}</button>`;
+    });
+  }
+  return html;
+}
+
+function renderWelcome() {
+  els.messageList.innerHTML = `
+    <section class="welcome-state">
+      <div class="welcome-copy">
+        <span class="welcome-mark"><img class="brand-mark" src="assets/brand-mark.png" alt="" aria-hidden="true"></span>
+        <h2>从一个可核验的问题开始。</h2>
+        <p>BioInsight 会把自然语言问题转成受约束的 PubMed 与 NCBI 检索，并把回答、来源和可下载序列整理在同一个研究记录中。</p>
+        <div class="welcome-tags">
+          <span class="welcome-tag primary">PMID 可核验</span>
+          <span class="welcome-tag">RefSeq accession</span>
+          <span class="welcome-tag">FASTA 下载</span>
+          <span class="welcome-tag">多轮上下文</span>
+        </div>
+      </div>
+      <div class="welcome-prompts">
+        <h3>可以这样开始</h3>
+        <button class="welcome-prompt" type="button" data-prompt="查询人类 TP53 的最新文献，并获取标准转录本序列。"><strong>TP53 文献 + 序列</strong><span>组合检索文献和 canonical cDNA</span></button>
+        <button class="welcome-prompt" type="button" data-prompt="帮我找最近 90 天关于 CRISPR 脱靶检测的 5 篇文献。"><strong>CRISPR 脱靶检测</strong><span>检索近期 PubMed 文献</span></button>
+        <button class="welcome-prompt" type="button" data-prompt="查询小鼠 Trp53 的 canonical cDNA 序列和近期文献。"><strong>小鼠 Trp53</strong><span>切换物种并获取同源序列</span></button>
+      </div>
+    </section>`;
+}
+
+function renderServiceError(error) {
+  const code = error?.code || 'NETWORK_ERROR';
+  const message = error?.message || '服务暂不可用。';
+  els.messageList.innerHTML = `
+    <section class="service-state">
+      <div class="service-state-card">
+        <h2>暂时无法连接检索服务</h2>
+        <p><code>${escapeHtml(code)}</code>：${escapeHtml(message)}</p>
+        <p>请确认 FastAPI 已启动，然后重试连接。页面不会展示凭据、异常堆栈或私有提示词。</p>
+        <button class="command-button" id="retryConnection" type="button" style="margin-top:14px">重试连接</button>
+      </div>
+    </section>`;
+}
+
+function renderMessages() {
+  if (!state.messages.length) {
+    renderWelcome();
+    return;
+  }
+  els.messageList.innerHTML = state.messages.map((message) => {
+    if (message.role === 'user') {
+      return `
+        <section class="turn user-turn">
+          <div class="user-prompt">
+            <p>${escapeHtml(message.content)}</p>
+          </div>
+        </section>`;
+    }
+    if (message.loading) {
+      return `
+        <section class="turn assistant-turn">
+          <article class="assistant-report">
+            <header class="assistant-report-head">
+              <div class="assistant-identity">
+                <span class="assistant-mark"><img class="brand-mark" src="assets/brand-mark.png" alt="" aria-hidden="true"></span>
+                <div><strong>BioInsight</strong><span>正在检索文献与序列并核验来源</span></div>
+              </div>
+              <span class="paper-meta">${escapeHtml(message.startedAt || '')}</span>
+            </header>
+            <div class="assistant-report-body">
+              <div class="loading-lines" aria-label="正在加载"><div class="loading-line"></div><div class="loading-line"></div><div class="loading-line"></div></div>
+            </div>
+          </article>
+        </section>`;
+    }
+    return renderAssistantReport(message);
+  }).join('');
+  requestAnimationFrame(() => {
+    els.conversationScroll.scrollTop = els.conversationScroll.scrollHeight;
+  });
+}
+
+function renderAssistantReport(message) {
+  const payload = message.payload || {};
+  const taskId = String(message.taskId || payload.task_id || '');
+  const identitySubtitle = payload.status === 'failed'
+    ? '本轮错误与恢复建议'
+    : payload.status === 'waiting_for_clarification'
+      ? '需要补充信息'
+      : '基于已保存证据生成';
+  const notices = [];
+  if (payload.clarification_needed) {
+    notices.push(`<div class="notice warning"><svg class="icon"><use href="#i-alert"></use></svg><span>${escapeHtml(payload.clarification_needed)}</span></div>`);
+  }
+  for (const error of payload.errors || []) {
+    const suffix = error.retryable ? ' · 可重试' : '';
+    notices.push(`<div class="notice error"><svg class="icon"><use href="#i-alert"></use></svg><span>[${escapeHtml(error.code || 'ERROR')}] ${escapeHtml(error.message || '未知错误')}${suffix}</span></div>`);
+  }
+  if (!payload.answer && payload.status === 'failed' && !(payload.errors || []).length) {
+    notices.push('<div class="notice error"><svg class="icon"><use href="#i-alert"></use></svg><span>本轮任务未返回可用回答。</span></div>');
+  }
+  const answer = renderMarkdown(payload.answer, taskId, payload.citations || []);
+  return `
+    <section class="turn assistant-turn">
+      <article class="assistant-report">
+        <header class="assistant-report-head">
+          <div class="assistant-identity">
+            <span class="assistant-mark"><img class="brand-mark" src="assets/brand-mark.png" alt="" aria-hidden="true"></span>
+            <div><strong>BioInsight</strong><span>${escapeHtml(identitySubtitle)}</span></div>
+          </div>
+          <div class="paper-meta">
+            <span>${escapeHtml(message.completedAt || '')}</span>
+            ${taskId ? `<span>·</span><span class="mono">${escapeHtml(shortId(taskId, 12))}</span>` : ''}
+          </div>
+        </header>
+        <div class="assistant-report-body">
+          <div class="task-badges" style="margin-bottom:10px">${statusBadges(payload)}</div>
+          ${notices.join('')}
+          ${answer ? `<div class="answer-markdown">${answer}</div>` : ''}
+          ${renderCitationRow(payload.citations || [])}
+          ${renderArticles(payload, taskId)}
+          ${renderArtifacts(payload, taskId)}
+        </div>
+      </article>
+    </section>`;
+}
+
+function evidenceDomId(taskId, key) {
+  return `evidence-${taskId}-${key}`;
+}
+
+function flattenEvidence(payload) {
+  const values = [];
+  for (const item of payload?.evidence || []) {
+    const data = item?.data;
+    if (Array.isArray(data)) values.push(...data.filter((value) => value && typeof value === 'object'));
+    else if (data && typeof data === 'object') values.push(data);
+  }
+  return values;
+}
+
+function citationForArticle(citations, article) {
+  return (citations || []).find((citation) => citation.pmid && citation.pmid === article.pmid);
+}
+
+function citationForArtifact(citations, artifact) {
+  return (citations || []).find((citation) => citation.accession && citation.accession === artifact.accession);
+}
+
+function renderCitationRow(citations) {
+  if (!citations.length) return '';
+  const items = citations.slice(0, 6).map((citation) => {
+    const identifier = citation.accession || citation.pmid || citation.identifier || '来源';
+    return `<span class="inline-source"><span class="status-dot"></span>${escapeHtml(identifier)} · ${escapeHtml(citation.source || '来源')}</span>`;
+  }).join('');
+  return `<div class="inline-citation-row"><strong>本轮引用</strong>${items}</div>`;
+}
+
+function renderArticles(payload, taskId) {
+  const articles = flattenEvidence(payload).filter((item) => item.pmid && item.title);
+  if (!articles.length) return '';
+  const rows = articles.map((article, index) => {
+    const citation = citationForArticle(payload.citations || [], article);
+    const domId = citation?.key ? evidenceDomId(taskId, citation.key) : `article-${taskId}-${index}`;
+    const sourceUrl = safeUrl(article.source_url);
+    const abstract = String(article.abstract || '').trim();
+    const abstractAvailable = Boolean(article.abstract_available) && Boolean(abstract);
+    return `
+      <li class="record-row" id="${escapeAttribute(domId)}">
+        <span class="record-index">${index + 1}</span>
+        <div class="record-content">
+          <div class="record-topline"><span class="source-label">PubMed</span><span class="record-ident">PMID ${escapeHtml(article.pmid)}</span></div>
+          <h4 class="record-title">${escapeHtml(article.title)}</h4>
+          <div class="record-meta">
+            ${article.journal ? `<span>${escapeHtml(article.journal)}</span><span>·</span>` : ''}
+            ${article.publication_date ? `<span>${escapeHtml(article.publication_date)}</span><span>·</span>` : ''}
+            ${article.doi ? `<span class="mono">DOI ${escapeHtml(article.doi)}</span><span>·</span>` : ''}
+            <span>${abstractAvailable ? '摘要可用' : '摘要不可用'}</span>
+          </div>
+          ${abstractAvailable ? `<details class="brief-abstract"><summary>查看摘要</summary><p>${escapeHtml(abstract)}</p></details>` : ''}
+        </div>
+        <div class="record-actions">
+          ${sourceUrl ? `<a class="text-action" href="${escapeAttribute(sourceUrl)}" target="_blank" rel="noopener noreferrer"><svg class="icon"><use href="#i-external"></use></svg>打开 PubMed</a>` : ''}
+        </div>
+      </li>`;
+  }).join('');
+  return `
+    <section class="results-section">
+      <div class="results-title-row"><h3>文献证据</h3><span class="results-count">${articles.length} 条文献 · PubMed</span></div>
+      <ol class="record-list">${rows}</ol>
+    </section>`;
+}
+
+function artifactDownloadId(artifact) {
+  const rawPath = String(artifact?.artifact_path || '');
+  const parts = rawPath.split(/[\\/]+/).filter(Boolean);
+  const index = parts.lastIndexOf('artifacts');
+  if (index >= 0 && index < parts.length - 1) return parts.slice(index + 1).join('/');
+  return `sequences/${String(artifact?.accession || 'sequence.fasta')}.fasta`;
+}
+
+function renderArtifacts(payload, taskId) {
+  const artifacts = payload?.artifacts || [];
+  if (!artifacts.length) return '';
+  const rows = artifacts.map((artifact, index) => {
+    const citation = citationForArtifact(payload.citations || [], artifact);
+    const domId = citation?.key ? evidenceDomId(taskId, citation.key) : `artifact-${taskId}-${index}`;
+    const sourceUrl = safeUrl(artifact.source_url);
+    const sequenceType = String(artifact.sequence_type || 'cdna').toLowerCase() === 'cdna' ? 'cDNA' : String(artifact.sequence_type || '—').toUpperCase();
+    const length = Number.isFinite(Number(artifact.length)) ? `${Number(artifact.length).toLocaleString('en-US')} bp` : '—';
+    const checksum = String(artifact.checksum || '');
+    const checksumShort = checksum.length > 18 ? `${checksum.slice(0, 18)}…` : checksum || '未提供';
+    const artifactId = artifactDownloadId(artifact);
+    const filename = String(artifact.artifact_path || `${artifact.accession || 'sequence'}.fasta`).split(/[\\/]/).pop();
+    return `
+      <div class="artifact-row" id="${escapeAttribute(domId)}">
+        <div class="artifact-title-row">
+          <div class="artifact-name"><span class="accession">${escapeHtml(artifact.accession || '未知序列')}</span><span class="artifact-tag">${escapeHtml(sequenceType)}</span></div>
+          <button class="download-button" type="button" data-artifact-id="${escapeAttribute(artifactId)}" data-artifact-name="${escapeAttribute(filename)}"><svg class="icon"><use href="#i-download"></use></svg><span class="ripple-text">下载 FASTA</span></button>
+        </div>
+        <div class="artifact-inline-meta">
+          <span><b>物种</b> ${escapeHtml(artifact.species || '—')}</span>
+          <span><b>类型</b> ${escapeHtml(sequenceType)}</span>
+          <span><b>长度</b> ${escapeHtml(length)}</span>
+          <span><b>校验</b> ${escapeHtml(checksumShort)}</span>
+        </div>
+        <div class="provenance-line">
+          <span>来源：NCBI RefSeq · 检索于 ${escapeHtml(formatTime(artifact.retrieved_at))}</span>
+          ${sourceUrl ? `<a href="${escapeAttribute(sourceUrl)}" target="_blank" rel="noopener noreferrer">查看来源记录</a>` : ''}
+        </div>
+      </div>`;
+  }).join('');
+  return `
+    <section class="results-section">
+      <div class="results-title-row"><h3>序列 artifact</h3><span class="results-count">${artifacts.length} 个 FASTA · NCBI RefSeq</span></div>
+      ${rows}
+    </section>`;
+}
+function renderInspectorEmpty() {
+  els.evidenceTabCount.textContent = '0';
+  els.traceTabCount.textContent = '—';
+  els.evidenceInspector.innerHTML = `
+    <section class="inspector-section">
+      <div class="inspector-section-head"><h3>当前任务</h3><span>等待</span></div>
+      <div class="inspector-empty"><strong>等待本轮检索</strong>发送问题后，这里会汇总任务状态、引用来源、会话上下文与序列 artifact。</div>
+    </section>
+    <section class="inspector-section">
+      <div class="inspector-section-head"><h3>来源策略</h3><span>已校验</span></div>
+      <ul class="context-list">
+        <li><svg class="icon"><use href="#i-check"></use></svg>PMID、DOI 与 accession 只来自工具证据</li>
+        <li><svg class="icon"><use href="#i-check"></use></svg>回答引用由后端确定性渲染</li>
+        <li><svg class="icon"><use href="#i-shield"></use></svg>不展示密钥、堆栈或私有思维链</li>
+      </ul>
+    </section>`;
+}
+
+function renderInspector() {
+  const payload = state.latestPayload;
+  if (!payload) {
+    renderInspectorEmpty();
+    return;
+  }
+  const citations = payload.citations || [];
+  const articles = flattenEvidence(payload).filter((item) => item.pmid && item.title);
+  const artifacts = payload.artifacts || [];
+  const task = state.taskState;
+  els.evidenceTabCount.textContent = String(citations.length || articles.length + artifacts.length);
+  const evidenceItems = citations.map((citation) => {
+    const identifier = citation.accession || citation.pmid || citation.identifier || '来源';
+    const target = state.taskId ? evidenceDomId(state.taskId, citation.key) : '';
+    return `
+      <button class="evidence-item" type="button" data-evidence-key="${escapeAttribute(citation.key || '')}" data-evidence-target="${escapeAttribute(target)}">
+        <span class="evidence-key">${escapeHtml(citation.key || '—')}</span>
+        <span class="evidence-copy">
+          <strong>${escapeHtml(identifier)}</strong>
+          <span>${escapeHtml(citation.source || '来源')}${citation.doi ? ` · DOI ${escapeHtml(citation.doi)}` : ''}<br>${escapeHtml(formatTime(citation.retrieved_at))} · 已验证</span>
+        </span>
+      </button>`;
+  }).join('');
+  const contextRows = [];
+  if (task) {
+    if (task.active_gene) contextRows.push(`<li><svg class="icon"><use href="#i-dna"></use></svg>active_gene：${escapeHtml(task.active_gene)}</li>`);
+    if (task.species) contextRows.push(`<li><svg class="icon"><use href="#i-user"></use></svg>species：${escapeHtml(task.species)}</li>`);
+    if (task.pmids?.length) contextRows.push(`<li><svg class="icon"><use href="#i-book"></use></svg>pmids：${escapeHtml(task.pmids.length)} 条记录</li>`);
+    if (task.selected_pmid) contextRows.push(`<li><svg class="icon"><use href="#i-check"></use></svg>selected_pmid：${escapeHtml(task.selected_pmid)}</li>`);
+    if (task.sequence_accession) contextRows.push(`<li><svg class="icon"><use href="#i-sequence"></use></svg>sequence_accession：${escapeHtml(task.sequence_accession)}</li>`);
+  }
+  if (!contextRows.length) {
+    contextRows.push('<li><svg class="icon"><use href="#i-info"></use></svg>任务状态已保存，暂未返回结构化实体。</li>');
+  }
+  const status = TASK_BADGES[payload.status]?.[0] || '已完成';
+  els.evidenceInspector.innerHTML = `
+    <section class="inspector-section">
+      <div class="inspector-section-head"><h3>任务状态</h3><span>${escapeHtml(shortId(state.taskId || '—', 12))}</span></div>
+      <div class="task-summary">
+        <div class="summary-cell"><span>状态</span><strong>${escapeHtml(status)}</strong></div>
+        <div class="summary-cell"><span>回答完整度</span><strong>${escapeHtml(answerStatusLabel(payload.answer_status))}</strong></div>
+        <div class="summary-cell"><span>文献来源</span><strong>${articles.length} records</strong></div>
+        <div class="summary-cell"><span>序列 artifact</span><strong>${artifacts.length} files</strong></div>
+      </div>
+    </section>
+    <section class="inspector-section">
+      <div class="inspector-section-head"><h3>本轮引用</h3><span>${citations.length} 条已校验</span></div>
+      ${evidenceItems ? `<div class="evidence-group">${evidenceItems}</div>` : '<div class="inspector-empty"><strong>暂无引用</strong>本轮回答没有返回可引用的 evidence 或 artifact。</div>'}
+    </section>
+    <section class="inspector-section">
+      <div class="inspector-section-head"><h3>当前上下文</h3><span>会话状态</span></div>
+      <ul class="context-list">${contextRows.join('')}</ul>
+    </section>
+    <section class="inspector-section">
+      <div class="inspector-section-head"><h3>来源完整性</h3><span>接口已校验</span></div>
+      <ul class="context-list">
+        <li><svg class="icon"><use href="#i-check"></use></svg>${citations.length} 条引用来自本轮任务响应</li>
+        <li><svg class="icon"><use href="#i-check"></use></svg>${artifacts.length} 个 artifact 具备来源与检索时间</li>
+        <li><svg class="icon"><use href="#i-shield"></use></svg>未在界面中暴露凭据或堆栈</li>
+        <li><svg class="icon"><use href="#i-clock"></use></svg>任务 ID：${escapeHtml(shortId(state.taskId || '—', 18))}</li>
+      </ul>
+    </section>`;
+}
+
+function traceBadge(label, tone = 'success') {
+  return `<span class="badge ${tone}"><svg class="icon"><use href="#i-check"></use></svg>${escapeHtml(label)}</span>`;
+}
+
+function setTraceButtonLabel(label) {
+  const span = els.traceButton.querySelector('.ripple-text');
+  if (span) span.textContent = label;
+}
+
+function renderTraceEmpty() {
+  els.traceTabCount.textContent = '—';
+  els.traceInspector.innerHTML = `
+    <section class="inspector-section">
+      <div class="inspector-section-head"><h3>执行 Trace</h3><span>只读</span></div>
+      <div class="inspector-empty"><strong>尚无任务 Trace</strong>完成一次检索后可加载步骤、工具调用和 token 使用情况。</div>
+    </section>`;
+  els.traceButton.disabled = !state.taskId;
+  setTraceButtonLabel('加载 / 刷新 Trace');
+}
+
+function renderTrace() {
+  const trace = state.trace;
+  if (!trace) {
+    renderTraceEmpty();
+    return;
+  }
+  const toolCalls = trace.tool_calls || [];
+  const usage = trace.llm_usage || [];
+  const steps = trace.steps || [];
+  const messages = trace.messages || [];
+  const totalTokens = usage.reduce((sum, item) => sum + Number(item.total_tokens || 0), 0);
+  els.traceTabCount.textContent = String(toolCalls.length || steps.length);
+  const stepRows = steps.length
+    ? steps.map((step, index) => `
+        <li class="trace-step">
+          <span class="trace-mark"><svg class="icon"><use href="#i-check"></use></svg></span>
+          <span class="trace-copy"><strong>${escapeHtml(step.step_id || `step-${index + 1}`)}</strong><span>${escapeHtml(step.tool_name || step.description || '计划步骤')}</span></span>
+          <span class="trace-latency">${escapeHtml(step.status || '')}</span>
+        </li>`).join('')
+    : '<li class="inspector-empty">该任务未保存计划步骤。</li>';
+  const callText = toolCalls.length
+    ? toolCalls.map((call) => `${call.tool_name} · ${call.status} · ${Number(call.latency_ms || 0).toFixed(0)} ms${call.retry_count ? ` · retry ${call.retry_count}` : ''}`).join('\n')
+    : '无工具调用记录';
+  const usageText = usage.length
+    ? usage.map((item) => `${item.model_name || 'model'} · prompt ${item.prompt_tokens || 0} · completion ${item.completion_tokens || 0} · total ${item.total_tokens || 0}`).join('\n')
+    : '无模型用量记录';
+  const messageText = messages.length
+    ? messages.map((item) => `[${({ user: '用户', assistant: '助手', tool: '工具' }[item.role] || item.role)}] ${String(item.content || '').slice(0, 160)}`).join('\n')
+    : '无消息记录';
+  els.traceInspector.innerHTML = `
+    <section class="inspector-section">
+      <div class="inspector-section-head"><h3>执行步骤</h3><span>${escapeHtml(TASK_BADGES[trace.status]?.[0] || trace.status || '已完成')}</span></div>
+      <div style="margin-bottom:8px">${traceBadge(`${toolCalls.length} 次工具调用`)} ${traceBadge(`${totalTokens.toLocaleString('en-US')} Token`, 'info')}</div>
+      <ol class="trace-list">${stepRows}</ol>
+    </section>
+    <section class="inspector-section">
+      <div class="inspector-section-head"><h3>工具调用</h3><span>${toolCalls.length}</span></div>
+      <div class="trace-block"><pre>${escapeHtml(callText)}</pre></div>
+      <div class="trace-block"><h4>模型用量</h4><pre>${escapeHtml(usageText)}</pre></div>
+      <div class="trace-block"><h4>消息记录</h4><pre>${escapeHtml(messageText)}</pre></div>
+    </section>`;
+  els.traceButton.disabled = false;
+  setTraceButtonLabel('刷新 Trace');
+}
+
+function updateTaskHeader(prompt, payload) {
+  state.taskTitleText = prompt.length > 28 ? `${prompt.slice(0, 28)}…` : prompt;
+  state.sessionStatus = payload?.status || null;
+  els.taskTitle.textContent = state.taskTitleText;
+  els.taskIdLabel.textContent = payload?.task_id ? `task ${shortId(payload.task_id, 16)}` : '尚未开始';
+  els.taskBadges.innerHTML = payload ? statusBadges(payload) : '<span class="badge info">等待提问</span>';
+  els.copyTaskButton.disabled = !state.taskId;
+  updateSessionUi();
+}
+
+function updateContextAndStatus() {
+  const payload = state.latestPayload;
+  const citations = payload?.citations || [];
+  const articles = payload ? flattenEvidence(payload).filter((item) => item.pmid && item.title) : [];
+  const artifacts = payload?.artifacts || [];
+  const evidenceTotal = citations.length || articles.length + artifacts.length;
+  const tags = [];
+  if (articles.length) tags.push(`<span class="attachment-tag"><svg class="icon"><use href="#i-book"></use></svg>当前上下文：${articles.length} 篇文献</span>`);
+  if (artifacts.length) tags.push(`<span class="attachment-tag"><svg class="icon"><use href="#i-sequence"></use></svg>${artifacts.length} 个序列</span>`);
+  if (!tags.length) tags.push('<span class="attachment-tag"><svg class="icon"><use href="#i-info"></use></svg>等待本轮证据</span>');
+  els.contextTags.innerHTML = tags.join('');
+  els.evidenceTabCount.textContent = String(citations.length || evidenceTotal);
+}
+
+async function createSession({ quiet = false } = {}) {
+  if (state.busy) return;
+  try {
+    const payload = await requestJSON('/sessions', { method: 'POST' });
+    state.sessionId = payload.session_id;
+    state.taskId = null;
+    state.messages = [];
+    state.latestPayload = null;
+    state.taskState = null;
+    state.trace = null;
+    state.taskTitleText = '新的研究问题';
+    state.sessionStatus = null;
+    updateTaskHeader('新的研究问题');
+    renderMessages();
+    renderInspectorEmpty();
+    renderTraceEmpty();
+    setInspectorTab('evidence');
+    updateContextAndStatus();
+    await loadSessions({ quiet: true });
+    updateSessionUi();
+    renderSessionHistory();
+    if (!quiet) showToast('已创建新的检索会话，历史会话已保留');
+    els.promptInput.focus();
+  } catch (error) {
+    renderServiceError(error);
+    showToast(`会话创建失败：${error.code || 'ERROR'}`);
+  }
+}
+
+
+async function sendPrompt() {
+  const prompt = els.promptInput.value.trim();
+  if (!prompt || state.busy) return;
+  if (!state.sessionId) {
+    await createSession({ quiet: true });
+    if (!state.sessionId) return;
+  }
+  const startedAt = formatTime(new Date().toISOString());
+  state.messages.push({ role: 'user', content: prompt });
+  state.messages.push({ role: 'assistant', loading: true, startedAt });
+  state.busy = true;
+  els.promptInput.value = '';
+  syncComposerScroll();
+  setBusy(true);
+  renderMessages();
+  updateTaskHeader(prompt);
+  try {
+    const payload = await requestJSON(`/sessions/${encodeURIComponent(state.sessionId)}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({ message: prompt }),
+    });
+    state.messages = state.messages.filter((message) => !message.loading);
+    state.latestPayload = payload;
+    state.taskId = payload.task_id;
+    state.trace = null;
+    state.messages.push({
+      role: 'assistant',
+      payload,
+      taskId: payload.task_id,
+      completedAt: formatTime(new Date().toISOString()),
+    });
+    try {
+      state.taskState = await requestJSON(`/tasks/${encodeURIComponent(payload.task_id)}`);
+    } catch {
+      state.taskState = null;
+    }
+    updateTaskHeader(prompt, payload);
+    renderMessages();
+    renderInspector();
+    renderTraceEmpty();
+    updateContextAndStatus();
+    if (state.activeTab === 'trace') setInspectorTab('evidence');
+  } catch (error) {
+    state.messages = state.messages.filter((message) => !message.loading);
+    const payload = {
+      status: 'failed',
+      answer: null,
+      answer_status: 'failed',
+      citations: [],
+      evidence: [],
+      artifacts: [],
+      errors: [{ code: error.code || 'ERROR', message: error.message || '请求失败', retryable: Boolean(error.retryable) }],
+    };
+    state.latestPayload = payload;
+    state.messages.push({
+      role: 'assistant',
+      payload,
+      taskId: state.taskId || '',
+      completedAt: formatTime(new Date().toISOString()),
+    });
+    updateTaskHeader(prompt, payload);
+    renderMessages();
+    renderInspector();
+    updateContextAndStatus();
+  } finally {
+    state.busy = false;
+    setBusy(false);
+    await loadSessions({ quiet: true });
+    renderSessionHistory();
+    els.promptInput.focus();
+  }
+}
+
+async function loadTrace() {
+  if (!state.taskId) {
+    showToast('请先完成一次检索');
+    return;
+  }
+  const button = els.traceButton;
+  let unlockButton = null;
+  if (button) {
+    if (button.disabled) return;
+    // 冻结当前宽度，避免加载态文案变化导致按钮尺寸跳动
+    const frozenWidth = button.getBoundingClientRect().width;
+    button.style.width = `${frozenWidth}px`;
+    button.disabled = true;
+    setTraceButtonLabel('加载中…');
+    unlockButton = (label) => {
+      button.style.width = '';
+      button.disabled = false;
+      setTraceButtonLabel(label);
+    };
+  }
+  try {
+    state.trace = await requestJSON(`/tasks/${encodeURIComponent(state.taskId)}/trace`);
+    renderTrace();
+    setInspectorTab('trace');
+  } catch (error) {
+    if (unlockButton) unlockButton('刷新 Trace');
+    showToast(`Trace 加载失败 [${error.code || 'ERROR'}]：${error.message}`);
+  }
+}
+
+async function downloadArtifact(button) {
+  const artifactId = button.dataset.artifactId;
+  const filename = button.dataset.artifactName || 'sequence.fasta';
+  const label = button.querySelector('.ripple-text');
+  // 冻结宽度，避免“正在下载…”文案变化导致按钮尺寸跳动
+  button.style.width = `${button.getBoundingClientRect().width}px`;
+  button.disabled = true;
+  if (label) label.textContent = '正在下载…';
+  try {
+    const response = await fetch(`/artifacts/${artifactId.split('/').map(encodeURIComponent).join('/')}`);
+    if (!response.ok) {
+      let detail = {};
+      try { detail = (await response.json()).error || {}; } catch { detail = {}; }
+      throw new ApiError(detail.code || `HTTP_${response.status}`, detail.message || 'FASTA 下载失败', Boolean(detail.retryable), response.status);
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    showToast('FASTA 已开始下载');
+  } catch (error) {
+    showToast(`下载失败 [${error.code || 'ERROR'}]：${error.message}`);
+  } finally {
+    button.disabled = false;
+    button.style.width = '';
+    if (label) label.textContent = '下载 FASTA';
+  }
+}
+
+function focusEvidenceTarget(targetId) {
+  if (!targetId) return;
+  const target = document.getElementById(targetId);
+  if (!target) return;
+  target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  target.animate(
+    [
+      { boxShadow: '0 0 0 0 rgba(11,104,92,0)' },
+      { boxShadow: '0 0 0 3px rgba(11,104,92,.22)' },
+      { boxShadow: '0 0 0 0 rgba(11,104,92,0)' },
+    ],
+    { duration: 700, easing: 'ease-out' },
+  );
+}
+
+function setPaneCollapsed(side, collapsed) {
+  els.appWindow.classList.toggle(`${side}-collapsed`, collapsed);
+}
+
+function bindEvents() {
+  els.promptInput.addEventListener('input', () => {
+    syncComposerScroll();
+    els.sendButton.disabled = state.busy || !state.sessionId || !els.promptInput.value.trim();
+  });
+  els.promptInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      sendPrompt();
+    }
+  });
+  els.sendButton.addEventListener('click', sendPrompt);
+  els.newSessionButton.addEventListener('click', () => createSession());
+  els.menuNewSession.addEventListener('click', () => { closeMenus(); createSession(); });
+  els.menuCopySession.addEventListener('click', () => { closeMenus(); copyText(state.sessionId, '会话 ID'); });
+  els.menuToggleLeft.addEventListener('click', () => { closeMenus(); setPaneCollapsed('left', !els.appWindow.classList.contains('left-collapsed')); });
+  els.menuToggleRight.addEventListener('click', () => { closeMenus(); setPaneCollapsed('right', !els.appWindow.classList.contains('right-collapsed')); });
+  els.menuFocusInput.addEventListener('click', () => { closeMenus(); els.promptInput.focus(); });
+  els.menuAbout.addEventListener('click', () => { closeMenus(); showToast('BioInsight v0.1.0 · 证据优先的生物医学检索工作台'); });
+  els.copyTaskButton.addEventListener('click', () => copyText(state.taskId, '任务 ID'));
+  els.collapseLeft.addEventListener('click', () => setPaneCollapsed('left', true));
+  els.restoreLeft.addEventListener('click', () => setPaneCollapsed('left', false));
+  els.collapseRight.addEventListener('click', () => setPaneCollapsed('right', true));
+  els.restoreRight.addEventListener('click', () => setPaneCollapsed('right', false));
+  els.evidenceTab.addEventListener('click', () => setInspectorTab('evidence'));
+  els.traceTab.addEventListener('click', () => {
+    setInspectorTab('trace');
+    if (state.taskId && !state.trace) loadTrace();
+  });
+
+  document.getElementById('scopeInfoButton').addEventListener('click', () => {
+    showToast('当前检索范围：human / mouse、canonical cDNA、PubMed + NCBI。');
+  });
+
+  els.messageList.addEventListener('click', (event) => {
+    if (event.target.closest('#retryConnection')) {
+      window.location.reload();
+      return;
+    }
+    const promptButton = event.target.closest('[data-prompt]');
+    if (promptButton) {
+      els.promptInput.value = promptButton.dataset.prompt;
+      syncComposerScroll();
+      els.sendButton.disabled = !state.sessionId;
+      els.promptInput.focus();
+      return;
+    }
+    const citation = event.target.closest('[data-evidence-target]');
+    if (citation) {
+      focusEvidenceTarget(citation.dataset.evidenceTarget);
+      return;
+    }
+    const download = event.target.closest('[data-artifact-id]');
+    if (download) downloadArtifact(download);
+  });
+
+  document.querySelectorAll('.prompt-shortcut').forEach((button) => {
+    button.addEventListener('click', () => {
+      els.promptInput.value = button.dataset.prompt || '';
+      syncComposerScroll();
+      els.sendButton.disabled = !state.sessionId;
+      els.promptInput.focus();
+    });
+  });
+
+  els.evidenceInspector.addEventListener('click', (event) => {
+    const item = event.target.closest('[data-evidence-target]');
+    if (!item) return;
+    document.querySelectorAll('.evidence-item').forEach((candidate) => candidate.classList.toggle('active', candidate === item));
+    focusEvidenceTarget(item.dataset.evidenceTarget);
+  });
+
+  els.traceButton.addEventListener('click', () => loadTrace());
+
+  els.historyList.addEventListener('click', (event) => {
+    const retry = event.target.closest('[data-history-action="retry"]');
+    if (retry) {
+      loadSessions({ quiet: false });
+      return;
+    }
+    const row = event.target.closest('[data-session-id]');
+    if (row && !row.disabled) openSession(row.dataset.sessionId);
+  });
+
+  document.addEventListener('click', (event) => {
+    if (!event.target.closest('.menu-dropdown') || event.target.closest('.menu-item')) closeMenus();
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      closeMenus();
+      return;
+    }
+    const ctrl = event.ctrlKey || event.metaKey;
+    if (ctrl && event.key.toLowerCase() === 'n') {
+      event.preventDefault();
+      createSession();
+    } else if (ctrl && event.key.toLowerCase() === 'l') {
+      event.preventDefault();
+      els.promptInput.focus();
+    } else if (ctrl && event.key.toLowerCase() === 'b') {
+      event.preventDefault();
+      if (event.shiftKey) setPaneCollapsed('right', !els.appWindow.classList.contains('right-collapsed'));
+      else setPaneCollapsed('left', !els.appWindow.classList.contains('left-collapsed'));
+    }
+  });
+
+  setupMenus();
+  setupSplitters();
+}
+
+function setupSplitters() {
+  let dragState = null;
+
+  document.querySelectorAll('.splitter').forEach((splitter) => {
+    splitter.addEventListener('pointerdown', (event) => {
+      const side = splitter.dataset.resize;
+      const pane = document.querySelector(side === 'left' ? '.left-pane' : '.right-pane');
+      dragState = { side, startX: event.clientX, startWidth: pane.getBoundingClientRect().width };
+      splitter.setPointerCapture(event.pointerId);
+      document.body.style.cursor = 'col-resize';
+      event.preventDefault();
+    });
+    splitter.addEventListener('keydown', (event) => {
+      if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+      const side = splitter.dataset.resize;
+      const current = side === 'left'
+        ? document.querySelector('.left-pane').getBoundingClientRect().width
+        : document.querySelector('.right-pane').getBoundingClientRect().width;
+      const delta = event.key === 'ArrowRight' ? 12 : -12;
+      resizePane(side, current + (side === 'left' ? delta : -delta));
+      event.preventDefault();
+    });
+  });
+
+  window.addEventListener('pointermove', (event) => {
+    if (!dragState) return;
+    const delta = event.clientX - dragState.startX;
+    const width = dragState.side === 'left'
+      ? dragState.startWidth + delta
+      : dragState.startWidth - delta;
+    resizePane(dragState.side, width);
+  });
+  window.addEventListener('pointerup', () => {
+    dragState = null;
+    document.body.style.cursor = '';
+  });
+  window.addEventListener('blur', () => {
+    dragState = null;
+    document.body.style.cursor = '';
+  });
+}
+
+function resizePane(side, width) {
+  if (side === 'left') {
+    els.workspace.style.setProperty('--left-width', `${Math.max(190, Math.min(330, width))}px`);
+  } else {
+    els.workspace.style.setProperty('--right-width', `${Math.max(260, Math.min(430, width))}px`);
+  }
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', init);
+} else {
+  init();
+}

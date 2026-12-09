@@ -51,14 +51,19 @@ python -m pip install -e ".[dev]"
 .\.venv\Scripts\python.exe scripts/evaluate.py --output docs/evaluation-report.md
 ```
 
+人工功能验收样例见 [docs/05-agent-functional-test.md](docs/05-agent-functional-test.md)，包含 API/UI 操作步骤、正向与多轮样例、失败注入和结果记录模板。
+
 ## 运行 API
 
 ```powershell
 .\.venv\Scripts\python.exe -m uvicorn bioinsight.main:app --reload
 ```
 
+- 桌面工作台：`http://127.0.0.1:8000/app/`
 - OpenAPI 文档：`http://127.0.0.1:8000/docs`
 - 健康检查：`http://127.0.0.1:8000/health`
+
+桌面工作台直接由 FastAPI 同源提供，包含真实会话创建、消息发送、证据检查器、Trace 和 FASTA 下载。
 
 ## 运行 Streamlit 演示界面
 
@@ -81,7 +86,7 @@ src/bioinsight/
   observability/  结构化日志
   storage/        SQLite 仓储与 artifact
   tools/          PubMed、NCBI Gene、NCBI Sequence
-  ui/             Streamlit 演示界面
+  ui/             桌面工作台与 Streamlit 演示界面
   config.py       环境配置
   main.py         FastAPI 入口
 scripts/
@@ -96,6 +101,7 @@ docs/
   03-evaluation.md    评测案例
   04-tech-stack.md    技术选型
   demo.md             演示与 UI 冒烟清单
+  05-agent-functional-test.md Agent 功能样例测试
   release-checklist.md MVP 发布清单
   evaluation-report.md 自动生成评测报告
 ```

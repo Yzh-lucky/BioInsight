@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RippleButton — Inspira UI 演示</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      background: #000;
+    }
+
+    body {
+      min-height: 100vh;
+      display: grid;
+      place-content: center;
+      padding: 2rem;
+      font-family: "Microsoft YaHei UI", "Noto Sans SC", "Segoe UI", sans-serif;
+    }
+
+    .ripple-button {
+      position: relative;
+      overflow: hidden;
+      padding: 14px 32px;
+      border: 2px solid #ffffff;
+      border-radius: 10px;
+      background: transparent;
+      color: #ffffff;
+      font-size: 17px;
+      line-height: 1.2;
+      cursor: pointer;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    .ripple-button__label {
+      position: relative;
+      z-index: 10;
+    }
+
+    .ripple-layer {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
+
+    .ripple {
+      position: absolute;
+      border-radius: 9999px;
+      background-color: #add8e6;
+      transform: scale(0);
+      animation: rippling var(--duration, 600ms) ease-out forwards;
+    }
+
+    @keyframes rippling {
+      0% {
+        opacity: 1;
+      }
+      100% {
+        transform: scale(2);
+        opacity: 0;
+      }
+    }
+  </style>
+</head>
+<body>
+  <button class="ripple-button" id="rippleButton" type="button">
+    <span class="ripple-layer" id="rippleLayer"></span>
+    <span class="ripple-button__label">Ripple Button</span>
+  </button>
+
+  <script>
+    (function () {
+      const RIPPLE_COLOR = '#add8e6';
+      const DURATION = 600;
+      const button = document.getElementById('rippleButton');
+      const layer = document.getElementById('rippleLayer');
+
+      button.addEventListener('click', function (event) {
+        const rect = button.getBoundingClientRect();
+        const size = Math.max(rect.width, rect.height);
+        const left = event.clientX - rect.left - size / 2;
+        const top = event.clientY - rect.top - size / 2;
+
+        const circle = document.createElement('span');
+        circle.className = 'ripple';
+        circle.style.width = size + 'px';
+        circle.style.height = size + 'px';
+        circle.style.left = left + 'px';
+        circle.style.top = top + 'px';
+        circle.style.backgroundColor = RIPPLE_COLOR;
+        circle.style.setProperty('--duration', DURATION + 'ms');
+        circle.style.animationDuration = DURATION + 'ms';
+        circle.addEventListener('animationend', function () {
+          circle.remove();
+        });
+        layer.appendChild(circle);
+      });
+    })();
+  </script>
+</body>
+</html>

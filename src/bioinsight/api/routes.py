@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
@@ -12,6 +13,10 @@ from bioinsight.api.schemas import (
     MessageResponse,
     MessageTrace,
     SessionCreateResponse,
+    SessionDetailResponse,
+    SessionHistoryMessage,
+    SessionListResponse,
+    SessionSummary,
     TaskTraceResponse,
     ToolCallTrace,
 )
@@ -19,6 +24,7 @@ from bioinsight.core.errors import BioInsightError, ErrorCode
 from bioinsight.domain.enums import TaskStatus
 from bioinsight.domain.models import TaskState
 from bioinsight.storage.artifacts import ArtifactPathError
+from bioinsight.storage.models import MessageRecord, SessionRecord, TaskRecord
 
 if TYPE_CHECKING:
     from bioinsight.api.app import AppServices
@@ -47,6 +53,79 @@ def _api_error(
     )
 
 
+def _as_utc(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+def _compact_text(value: str, limit: int) -> str:
+    text = " ".join(value.split())
+    if len(text) <= limit:
+        return text
+    return f"{text[: limit - 1]}…"
+
+
+def _session_title(messages: list[MessageRecord]) -> str:
+    first_user_message = next(
+        (message for message in messages if message.role == "user"),
+        None,
+    )
+    if first_user_message is None:
+        return "新的研究问题"
+    return _compact_text(first_user_message.content, 42) or "新的研究问题"
+
+
+def _session_summary(
+    session: SessionRecord,
+    messages: list[MessageRecord],
+    tasks: list[TaskRecord],
+) -> SessionSummary:
+    timestamps = [
+        _as_utc(session.created_at),
+        *(_as_utc(message.created_at) for message in messages),
+        *(_as_utc(task.updated_at) for task in tasks),
+        *(_as_utc(task.created_at) for task in tasks),
+    ]
+    latest_task = max(tasks, key=lambda task: _as_utc(task.updated_at), default=None)
+    last_message = messages[-1] if messages else None
+    return SessionSummary(
+        session_id=session.session_id,
+        title=_session_title(messages),
+        preview=_compact_text(last_message.content, 120) if last_message else None,
+        created_at=_as_utc(session.created_at),
+        updated_at=max(timestamps),
+        message_count=len(messages),
+        task_count=len(tasks),
+        latest_task_id=latest_task.task_id if latest_task else None,
+        latest_task_status=(TaskStatus(latest_task.status) if latest_task is not None else None),
+    )
+
+
+def _session_detail(
+    session: SessionRecord,
+    messages: list[MessageRecord],
+    tasks: list[TaskRecord],
+) -> SessionDetailResponse:
+    summary = _session_summary(session, messages, tasks)
+    return SessionDetailResponse(
+        session_id=summary.session_id,
+        title=summary.title,
+        preview=summary.preview,
+        created_at=summary.created_at,
+        updated_at=summary.updated_at,
+        messages=[
+            SessionHistoryMessage(
+                message_id=message.message_id,
+                role=message.role,
+                content=message.content,
+                task_id=message.task_id,
+                created_at=_as_utc(message.created_at),
+            )
+            for message in messages
+        ],
+        tasks=[TaskState.model_validate(task.state_json) for task in tasks],
+    )
+
+
 @router.get("/health", response_model=HealthResponse, tags=["system"])
 def health(request: Request) -> HealthResponse:
     return HealthResponse(environment=_services(request).settings.environment)
@@ -62,6 +141,39 @@ def create_session(request: Request) -> SessionCreateResponse:
     session_id = uuid4().hex
     _services(request).session_repository.create(session_id)
     return SessionCreateResponse(session_id=session_id)
+
+
+@router.get("/sessions", response_model=SessionListResponse, tags=["sessions"])
+def list_sessions(request: Request) -> SessionListResponse:
+    services = _services(request)
+    summaries = []
+    for session in services.session_repository.list_all():
+        messages = services.session_repository.list_messages(session.session_id)
+        tasks = services.task_repository.list_records_for_session(session.session_id)
+        summaries.append(_session_summary(session, messages, tasks))
+    summaries.sort(key=lambda item: _as_utc(item.updated_at), reverse=True)
+    return SessionListResponse(sessions=summaries)
+
+
+@router.get(
+    "/sessions/{session_id}",
+    response_model=SessionDetailResponse,
+    tags=["sessions"],
+)
+def get_session(session_id: str, request: Request) -> SessionDetailResponse:
+    services = _services(request)
+    session = services.session_repository.get(session_id)
+    if session is None:
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "code": ErrorCode.NOT_FOUND.value,
+                "message": f"session not found: {session_id}",
+            },
+        )
+    messages = services.session_repository.list_messages(session_id)
+    tasks = services.task_repository.list_records_for_session(session_id)
+    return _session_detail(session, messages, tasks)
 
 
 @router.post(
