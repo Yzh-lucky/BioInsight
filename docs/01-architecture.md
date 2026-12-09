@@ -61,6 +61,7 @@ Session
 
 - `GET /sessions`：按最近更新时间返回会话摘要，包括标题、预览、消息数、任务数、最近任务状态；
 - `GET /sessions/{session_id}`：返回该会话的消息和任务状态，用于恢复正文、evidence、artifact 与证据检查器。
+- `DELETE /sessions/{session_id}`：删除会话及其消息、任务、工具调用和模型用量记录；不删除共享 artifact 文件。
 
 历史摘要由现有 `sessions`、`messages`、`tasks` 记录聚合生成，不新增数据库字段；新建会话不会删除旧会话，现有消息接口仍负责当前会话内的多轮上下文。
 

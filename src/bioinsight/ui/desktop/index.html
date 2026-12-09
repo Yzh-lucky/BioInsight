@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title>BioInsight 桌面工作台</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="styles.css?v=20261209r1">
+  <link rel="stylesheet" href="styles.css?v=20261209r6">
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -46,7 +46,6 @@
         <div class="titlebar-drag">
           <span class="window-logo"><img class="brand-mark" src="assets/brand-mark.png" alt="" aria-hidden="true"></span>
           <span class="window-title">BioInsight</span>
-          <span class="window-subtitle">— 生物医学证据工作台</span>
         </div>
         <nav class="menu-groups" aria-label="应用菜单">
           <details class="menu-dropdown">
@@ -111,7 +110,6 @@
               <div class="session-title" id="sessionTitle">正在建立会话</div>
               <div class="session-meta" id="sessionMeta">连接 BioInsight API</div>
             </div>
-            <span class="session-shortcut" id="sessionShort">—</span>
           </div>
 
           <div class="section-label history-label">
@@ -139,11 +137,6 @@
             <button class="side-row prompt-shortcut" type="button" data-prompt="换成小鼠的同源基因再查一下。"><svg class="icon"><use href="#i-dna"></use></svg>切换到小鼠同源基因</button>
             <button class="side-row prompt-shortcut" type="button" data-prompt="查询小鼠 Trp53 的 canonical cDNA 序列和近期文献。"><svg class="icon"><use href="#i-sequence"></use></svg>小鼠 Trp53 检索</button>
           </div>
-
-          <div class="side-note">
-            <svg class="icon"><use href="#i-shield"></use></svg>
-            <span>模型与 NCBI 凭据仅保留在后端环境变量中，桌面界面不会读取或显示密钥。</span>
-          </div>
         </div>
       </aside>
 
@@ -152,7 +145,6 @@
       <main class="center-pane">
         <header class="task-header">
           <div class="task-heading">
-            <div class="task-kicker"><span>会话 / 当前任务</span><span>·</span><span class="task-id" id="taskIdLabel">尚未开始</span></div>
             <h2 class="task-title" id="taskTitle">新的研究问题</h2>
             <div class="task-badges" id="taskBadges">
               <span class="badge info">等待提问</span>
@@ -218,11 +210,23 @@
     </div>
   </div>
 
+  <div class="delete-confirm-modal" id="deleteConfirmModal" hidden>
+    <section class="delete-confirm-card" role="dialog" aria-modal="true" aria-labelledby="deleteConfirmTitle" aria-describedby="deleteConfirmMessage">
+      <div class="delete-confirm-icon" aria-hidden="true"><svg class="icon"><use href="#i-alert"></use></svg></div>
+      <h2 id="deleteConfirmTitle">删除这个会话？</h2>
+      <p id="deleteConfirmMessage">相关消息、证据和任务记录会被删除，此操作不可撤销。</p>
+      <div class="delete-confirm-actions">
+        <button class="delete-confirm-cancel" id="cancelDeleteButton" type="button">取消</button>
+        <button class="delete-confirm-submit" id="confirmDeleteButton" type="button">删除会话</button>
+      </div>
+    </section>
+  </div>
+
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <noscript>BioInsight 桌面界面需要启用 JavaScript 才能连接检索 API。</noscript>
   <script src="neural-bg.js?v=20261208"></script>
   <script src="glow-border.js?v=20261208"></script>
   <script src="ripple-button.js?v=20261208r6"></script>
-  <script src="app.js?v=20261209r1"></script>
+  <script src="app.js?v=20261209r6"></script>
 </body>
 </html>

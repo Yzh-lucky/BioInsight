@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 
 from bioinsight.api.schemas import (
@@ -174,6 +174,21 @@ def get_session(session_id: str, request: Request) -> SessionDetailResponse:
     messages = services.session_repository.list_messages(session_id)
     tasks = services.task_repository.list_records_for_session(session_id)
     return _session_detail(session, messages, tasks)
+
+
+@router.delete("/sessions/{session_id}", status_code=204, tags=["sessions"])
+def delete_session(session_id: str, request: Request) -> Response:
+    services = _services(request)
+    if not services.session_repository.delete(session_id):
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "code": ErrorCode.NOT_FOUND.value,
+                "message": f"session not found: {session_id}",
+            },
+        )
+    return Response(status_code=204)
+
 
 
 @router.post(

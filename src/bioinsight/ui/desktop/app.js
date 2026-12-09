@@ -13,6 +13,8 @@ const state = {
   historyLoading: false,
   historyError: null,
   historyRequestId: 0,
+  pendingDeleteSessionId: null,
+  deleteConfirmReturnFocus: null,
   taskTitleText: null,
 };
 
@@ -28,8 +30,6 @@ const els = {
   menuAbout: document.getElementById('menuAbout'),
   sessionTitle: document.getElementById('sessionTitle'),
   sessionMeta: document.getElementById('sessionMeta'),
-  sessionShort: document.getElementById('sessionShort'),
-  taskIdLabel: document.getElementById('taskIdLabel'),
   taskTitle: document.getElementById('taskTitle'),
   taskBadges: document.getElementById('taskBadges'),
   copyTaskButton: document.getElementById('copyTaskButton'),
@@ -56,6 +56,10 @@ const els = {
   toast: document.getElementById('toast'),
   historyList: document.getElementById('sessionHistory'),
   historyCount: document.getElementById('historyCount'),
+  deleteConfirmModal: document.getElementById('deleteConfirmModal'),
+  deleteConfirmMessage: document.getElementById('deleteConfirmMessage'),
+  cancelDeleteButton: document.getElementById('cancelDeleteButton'),
+  confirmDeleteButton: document.getElementById('confirmDeleteButton'),
 };
 
 class ApiError extends Error {
@@ -169,7 +173,6 @@ function updateSessionUi() {
   if (!state.sessionId) {
     els.sessionTitle.textContent = '正在建立会话';
     els.sessionMeta.textContent = '连接 BioInsight API';
-    els.sessionShort.textContent = '—';
     return;
   }
   const summary = state.sessions.find((item) => item.session_id === state.sessionId);
@@ -183,7 +186,6 @@ function updateSessionUi() {
   } else {
     els.sessionMeta.textContent = '等待第一个研究问题';
   }
-  els.sessionShort.textContent = shortId(state.sessionId, 6);
 }
 
 
@@ -288,20 +290,105 @@ function renderSessionHistory() {
   }
   els.historyList.innerHTML = sessions.map((session) => {
     const active = session.session_id === state.sessionId;
-    const status = TASK_BADGES[session.latest_task_status]?.[0] || (session.task_count ? '已保存' : '空白会话');
     const count = Number(session.message_count || 0);
-    const meta = `${formatHistoryTime(session.updated_at)} · ${count} 条消息${session.task_count ? ` · ${status}` : ''}`;
+    const meta = `${formatHistoryTime(session.updated_at)} · ${count} 条消息`;
+    const disabled = state.historyLoading ? ' disabled' : '';
     return `
-      <button class="session-row history-row${active ? ' active' : ''}" type="button" data-session-id="${escapeAttribute(session.session_id)}"${active ? ' aria-current="page"' : ''}${state.historyLoading ? ' disabled' : ''}>
-        <span class="session-state"></span>
-        <div class="session-copy">
-          <div class="session-title">${escapeHtml(session.title || '新的研究问题')}</div>
-          <div class="session-meta">${escapeHtml(meta)}</div>
-        </div>
-        <span class="session-shortcut">${escapeHtml(shortId(session.session_id, 6))}</span>
-      </button>`;
+      <div class="session-row history-row${active ? ' active' : ''}" data-history-row>
+        <button class="history-open" type="button" data-session-id="${escapeAttribute(session.session_id)}"${active ? ' aria-current="page"' : ''}${disabled}>
+          <span class="session-state"></span>
+          <span class="session-copy">
+            <span class="session-title">${escapeHtml(session.title || '新的研究问题')}</span>
+            <span class="session-meta">${escapeHtml(meta)}</span>
+          </span>
+        </button>
+        <details class="history-more">
+          <summary aria-label="更多操作" title="更多操作"${state.historyLoading ? ' aria-disabled="true"' : ''}>
+            <svg class="icon"><use href="#i-more"></use></svg>
+          </summary>
+          <div class="history-menu-popover">
+            <button class="history-delete" type="button" aria-label="删除会话" data-delete-session-id="${escapeAttribute(session.session_id)}"${disabled}>删除</button>
+          </div>
+        </details>
+      </div>`;
   }).join('');
 }
+
+function closeHistoryMenus() {
+  document.querySelectorAll('.history-more[open]').forEach((menu) => menu.removeAttribute('open'));
+}
+
+function positionHistoryMenu(menu) {
+  const popover = menu.querySelector('.history-menu-popover');
+  if (!popover) return;
+  menu.classList.remove('popover-up');
+  const listRect = els.historyList.getBoundingClientRect();
+  const menuRect = menu.getBoundingClientRect();
+  const needed = (popover.offsetHeight || 44) + 8;
+  const spaceBelow = listRect.bottom - menuRect.bottom;
+  const spaceAbove = menuRect.top - listRect.top;
+  // 列表底部空间不足时，删除菜单改为在会话项上方展开，避免被滚动容器裁切
+  if (spaceBelow < needed && spaceAbove > spaceBelow) {
+    menu.classList.add('popover-up');
+  }
+}
+
+function openDeleteConfirm(sessionId) {
+  if (!sessionId || state.busy || state.historyLoading) return;
+  const session = state.sessions.find((item) => item.session_id === sessionId);
+  const title = session?.title || '该会话';
+  state.pendingDeleteSessionId = sessionId;
+  state.deleteConfirmReturnFocus = document.activeElement;
+  closeHistoryMenus();
+  els.deleteConfirmMessage.textContent = `“${title}”将从历史列表中移除，相关消息、证据和任务记录会被删除。此操作不可撤销。`;
+  els.deleteConfirmModal.hidden = false;
+  requestAnimationFrame(() => els.cancelDeleteButton.focus());
+}
+
+function closeDeleteConfirm({ restoreFocus = true } = {}) {
+  if (els.deleteConfirmModal.hidden) return;
+  els.deleteConfirmModal.hidden = true;
+  state.pendingDeleteSessionId = null;
+  const target = state.deleteConfirmReturnFocus;
+  state.deleteConfirmReturnFocus = null;
+  if (restoreFocus && target instanceof HTMLElement) target.focus();
+}
+
+async function confirmDeleteSession() {
+  const sessionId = state.pendingDeleteSessionId;
+  if (!sessionId) return;
+  closeDeleteConfirm({ restoreFocus: false });
+  await deleteSession(sessionId);
+}
+
+async function deleteSession(sessionId) {
+  if (!sessionId || state.busy || state.historyLoading) return;
+  closeHistoryMenus();
+  state.historyLoading = true;
+  renderSessionHistory();
+  try {
+    await requestJSON(`/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
+    const wasCurrent = state.sessionId === sessionId;
+    const loaded = await loadSessions({ quiet: true });
+    if (!loaded) throw state.historyError || new ApiError('HISTORY_RELOAD_FAILED', '删除后无法刷新会话历史', true);
+    if (wasCurrent) {
+      if (state.sessions.length) {
+        const opened = await openSession(state.sessions[0].session_id, { quiet: true });
+        if (!opened) throw state.historyError || new ApiError('SESSION_LOAD_FAILED', '删除后无法打开剩余会话', true);
+      } else {
+        await createSession({ quiet: true });
+        if (!state.sessionId) throw new ApiError('SESSION_CREATE_FAILED', '删除后无法创建新会话', true);
+      }
+    }
+    showToast('会话已删除');
+  } catch (error) {
+    showToast(`删除失败 [${error.code || 'ERROR'}]：${error.message || '请稍后重试'}`);
+  } finally {
+    state.historyLoading = false;
+    renderSessionHistory();
+  }
+}
+
 
 async function loadSessions({ quiet = true } = {}) {
   state.historyLoading = true;
@@ -407,6 +494,7 @@ function setupMenus() {
       if (hoverOpened) return;
       const wasOpen = menu.hasAttribute('open');
       closeMenus();
+      closeHistoryMenus();
       if (!wasOpen) {
         menu.setAttribute('open', '');
         positionMenuPopover(menu);
@@ -860,7 +948,7 @@ function renderInspector() {
   const status = TASK_BADGES[payload.status]?.[0] || '已完成';
   els.evidenceInspector.innerHTML = `
     <section class="inspector-section">
-      <div class="inspector-section-head"><h3>任务状态</h3><span>${escapeHtml(shortId(state.taskId || '—', 12))}</span></div>
+      <div class="inspector-section-head"><h3>任务状态</h3></div>
       <div class="task-summary">
         <div class="summary-cell"><span>状态</span><strong>${escapeHtml(status)}</strong></div>
         <div class="summary-cell"><span>回答完整度</span><strong>${escapeHtml(answerStatusLabel(payload.answer_status))}</strong></div>
@@ -956,7 +1044,6 @@ function updateTaskHeader(prompt, payload) {
   state.taskTitleText = prompt.length > 28 ? `${prompt.slice(0, 28)}…` : prompt;
   state.sessionStatus = payload?.status || null;
   els.taskTitle.textContent = state.taskTitleText;
-  els.taskIdLabel.textContent = payload?.task_id ? `task ${shortId(payload.task_id, 16)}` : '尚未开始';
   els.taskBadges.innerHTML = payload ? statusBadges(payload) : '<span class="badge info">等待提问</span>';
   els.copyTaskButton.disabled = !state.taskId;
   updateSessionUi();
@@ -1242,17 +1329,76 @@ function bindEvents() {
       loadSessions({ quiet: false });
       return;
     }
+    const deleteButton = event.target.closest('[data-delete-session-id]');
+    if (deleteButton) {
+      event.preventDefault();
+      event.stopPropagation();
+      openDeleteConfirm(deleteButton.dataset.deleteSessionId);
+      return;
+    }
+    const menuSummary = event.target.closest('.history-more > summary');
+    if (menuSummary) {
+      if (state.historyLoading) {
+        event.preventDefault();
+        return;
+      }
+      const currentMenu = menuSummary.parentElement;
+      document.querySelectorAll('.history-more[open]').forEach((menu) => {
+        if (menu !== currentMenu) menu.removeAttribute('open');
+      });
+      return;
+    }
     const row = event.target.closest('[data-session-id]');
     if (row && !row.disabled) openSession(row.dataset.sessionId);
   });
 
+  // 展开「更多」菜单时判断剩余空间，必要时让删除菜单向上展开
+  els.historyList.addEventListener('toggle', (event) => {
+    const menu = event.target;
+    if (!(menu instanceof HTMLElement) || !menu.classList.contains('history-more')) return;
+    if (!menu.open) {
+      menu.classList.remove('popover-up');
+      return;
+    }
+    positionHistoryMenu(menu);
+  }, true);
+
+
+  els.cancelDeleteButton.addEventListener('click', () => closeDeleteConfirm());
+  els.confirmDeleteButton.addEventListener('click', confirmDeleteSession);
+  els.deleteConfirmModal.addEventListener('click', (event) => {
+    if (event.target === els.deleteConfirmModal) closeDeleteConfirm();
+  });
+
+
   document.addEventListener('click', (event) => {
     if (!event.target.closest('.menu-dropdown') || event.target.closest('.menu-item')) closeMenus();
+    if (!event.target.closest('.history-more')) closeHistoryMenus();
   });
 
   document.addEventListener('keydown', (event) => {
+    if (!els.deleteConfirmModal.hidden) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeDeleteConfirm();
+        return;
+      }
+      if (event.key === 'Tab') {
+        const focusTargets = [els.cancelDeleteButton, els.confirmDeleteButton];
+        const currentIndex = focusTargets.indexOf(document.activeElement);
+        if (event.shiftKey && currentIndex <= 0) {
+          event.preventDefault();
+          focusTargets[focusTargets.length - 1].focus();
+        } else if (!event.shiftKey && currentIndex === focusTargets.length - 1) {
+          event.preventDefault();
+          focusTargets[0].focus();
+        }
+      }
+    return;
+    }
     if (event.key === 'Escape') {
       closeMenus();
+      closeHistoryMenus();
       return;
     }
     const ctrl = event.ctrlKey || event.metaKey;

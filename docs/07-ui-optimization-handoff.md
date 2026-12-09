@@ -845,7 +845,7 @@ UI 修改后至少检查：
 
 ### 10.6 检查器卡片悬停动效
 
-- 作用对象：`.summary-cell`（任务状态四宫格）、`.evidence-item`（本轮引用）、`.trace-block`（工具调用 / 模型用量 / 消息记录）、`.welcome-copy`（欢迎主卡片）、`.welcome-prompts`（「可以这样开始」卡片）。
+- 作用对象：`.summary-cell`（任务状态四宫格）、`.evidence-item`（本轮引用）、`.trace-block`（工具调用 / 模型用量 / 消息记录）、`.welcome-copy`（欢迎主卡片）、`.welcome-prompts`（「可以这样开始」卡片）、`.history-row`（左栏历史会话）。
 - 悬停时卡片内容子元素 `translateX(8px)`，边框过渡到 `rgba(255,255,255,0.2)`，阴影使用 Tailwind `shadow-xl` 数值；统一 200ms `cubic-bezier(0.4, 0, 0.2, 1)`，全部由纯 CSS `:hover` 驱动，无 JS。
 - 卡片没有头部占位块，因此不存在呼吸 / 脉冲动画；`.evidence-item.active` 悬停时保留主色边框。
 - 验证：悬停证据项与 Trace 数据块时子元素 `transform` 为 `matrix(1,0,0,1,8,0)`、边框 `rgba(255,255,255,0.2)`、阴影非 none，相邻卡片保持 `none`；三者 `animationName` 均为 none。
