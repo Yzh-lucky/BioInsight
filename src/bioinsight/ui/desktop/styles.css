@@ -2954,8 +2954,14 @@ details.brief-abstract p {
 
 /* Z2：浮层与固定表面叠 2% 物理微噪点，噪点垫在内容之下 */
 .glass-grain {
-  position: relative;
   isolation: isolate;
+}
+
+/* 只给本身没有定位的常驻表面补相对定位；已有 fixed/absolute 的浮层保持原定位 */
+.task-header,
+.right-pane,
+.delete-confirm-card {
+  position: relative;
 }
 
 .glass-grain::after {

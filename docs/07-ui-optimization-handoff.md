@@ -874,6 +874,7 @@ UI 修改后至少检查：
 - 视觉对齐：`.evidence-item` 网格列 22 → 24 px（与 24 px `.evidence-key` 对齐）；`.record-row` 列 22 → 24 px、`.record-index` 20 → 24 px，分割线改为 `background-position: 36px 100%` 从文字轴起笔；胶囊按钮 `padding-bottom: 1px`；`.pane-heading` 与 `.inspector-title` 标题 13/14 → 15 px；`.menu-groups`、`.record-topline` 间距归一到 8 px。
 - 无障碍：`@media (prefers-reduced-transparency: reduce)` 与 `[data-reduce-transparency="true"]` 双通道回落 `#12181A` 实色并去噪点；「视图」菜单新增「降低透明度」开关（`role="menuitemcheckbox"`，本地记忆，未设置时显示「跟随系统」）；`prefers-reduced-motion` 扩展覆盖 GlowBorder、涟漪与卡片右移。
 - 验证：Chrome CDP 实测 1440×900——`fontFamily` 为 Noto Sans SC、`fontVariantNumeric` 为 `tabular-nums`、窗口高 860 px、右侧栏 `blur(16px) saturate(1.3)`、任务头 `blur(18px)`、菜单 `blur(20px)`、预览卡 `blur(24px)`、噪点层 `opacity 0.04`、按钮棱 `mask-composite: exclude` 且 `padding-bottom: 1px`；悬停按钮 `--mx/--my` 正确写入且追光生效；开关切换后 `[data-reduce-transparency]` 为 true、右栏背景 `rgb(18, 24, 26)`、`backdrop-filter: none`、噪点 0；`horizontalOverflow` 为 0，控制台 0 报错；`ruff check` 与 `pytest -q` 全绿（156 passed）。
+- 修复：`.glass-grain` 只保留 `isolation: isolate`，不再声明 `position`。早先给它加 `position: relative` 会以同权重、靠后的顺序覆盖 `.menu-popover`（fixed）与 `.rail-preview`（fixed）的定位，导致菜单弹层退回文档流：展开「视图」时 `.menu-groups` 宽度由 172 px 撑到 366 px，「帮助」从 x=270 跳到 x=464，菜单项左右乱跳。现仅为本身无定位的 `.task-header`、`.right-pane`、`.delete-confirm-card` 补 `position: relative`；实测弹层 `position: fixed`、菜单组宽度与三项 x 坐标展开前后不变、会话三点菜单仍为 `absolute`、噪点层 opacity 0.04 正常渲染。
 - 未改动：`?v=` 资源版本参数由外部流程维护；后端契约、Streamlit 页面、会话列表信息量、刻度轨逻辑均未触碰。
 
 ## 11. 一句话交接
