@@ -136,7 +136,7 @@ macOS 包必须在 macOS 上构建（PyInstaller 与 electron-builder 都不支�
 | --- | --- |
 | windows-latest | `BioInsight-Setup-<版本>-x64.exe` |
 | macos-14 | `BioInsight-<版本>-arm64.dmg` |
-| macos-13 | `BioInsight-<版本>-x64.dmg` |
+| macos-13 | `BioInsight-<版本>-x64.dmg`（Intel runner 下线时自动跳过） |
 
 发版流程：同时修改 `pyproject.toml` 与 `desktop/package.json` 的版本号 → 提交 →
 `git tag v0.1.1` → `git push origin v0.1.1`。工作流会校验 tag 与 `desktop/package.json`
