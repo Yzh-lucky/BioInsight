@@ -12,7 +12,8 @@
 | --- | --- |
 | Windows 10/11（x64） | `BioInsight-Setup-<版本>-x64.exe` |
 | macOS（Apple Silicon） | `BioInsight-<版本>-arm64.dmg` |
-| macOS（Intel） | `BioInsight-<版本>-x64.dmg` |
+
+Intel Mac 暂无预构建包，可按下方「本地构建」自行打包。
 
 安装包未做代码签名，系统会出现安全提示：
 
@@ -130,13 +131,15 @@ macOS 包必须在 macOS 上构建（PyInstaller 与 electron-builder 都不支�
 
 ### 自动发布
 
-`.github/workflows/release-desktop.yml` 在推送 `v*` tag 时构建三个平台并创建 Release：
+`.github/workflows/release-desktop.yml` 在推送 `v*` tag 时构建 Windows 与 macOS：
 
 | Runner | 产物 |
 | --- | --- |
 | windows-latest | `BioInsight-Setup-<版本>-x64.exe` |
 | macos-14 | `BioInsight-<版本>-arm64.dmg` |
-| macos-13 | `BioInsight-<版本>-x64.dmg`（Intel runner 下线时自动跳过） |
+
+两个平台各自独立发布：Windows 构建完成即创建 Release 并上传 exe，macOS 成功后追加 dmg，
+互不阻塞。macOS runner 排队或失败不会影响 Windows 下载。
 
 发版流程：同时修改 `pyproject.toml` 与 `desktop/package.json` 的版本号 → 提交 →
 `git tag v0.1.1` → `git push origin v0.1.1`。工作流会校验 tag 与 `desktop/package.json`
