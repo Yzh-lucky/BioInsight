@@ -22,6 +22,7 @@ ENV_NAMES = [
     "ARTIFACT_DIR",
     "AGENT_MAX_STEPS",
     "TOOL_MAX_RETRIES",
+    "BIOINSIGHT_DATA_DIR",
 ]
 
 
@@ -61,6 +62,45 @@ def test_settings_defaults_are_applied() -> None:
     assert settings.artifact_dir == Path("./data/artifacts")
     assert settings.agent_max_steps == 12
     assert settings.tool_max_retries == 2
+
+
+def test_data_directory_relocates_storage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_root = Path(__file__).resolve().parents[2]
+    with TemporaryDirectory(dir=project_root) as temp_dir:
+        monkeypatch.setenv("BIOINSIGHT_DATA_DIR", temp_dir)
+
+        settings = Settings(
+            _env_file=None,
+            llm_base_url="https://api.deepseek.com",
+            llm_model="deepseek-v4-flash",
+            llm_api_key="test-key",
+            ncbi_email="developer@example.com",
+        )
+
+        root = Path(temp_dir).resolve()
+        assert settings.database_url == f"sqlite:///{(root / 'bioinsight.db').as_posix()}"
+        assert settings.artifact_dir == root / "artifacts"
+
+
+def test_explicit_storage_settings_win_over_data_directory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_root = Path(__file__).resolve().parents[2]
+    with TemporaryDirectory(dir=project_root) as temp_dir:
+        monkeypatch.setenv("BIOINSIGHT_DATA_DIR", temp_dir)
+
+        settings = Settings(
+            _env_file=None,
+            llm_base_url="https://api.deepseek.com",
+            llm_model="deepseek-v4-flash",
+            llm_api_key="test-key",
+            ncbi_email="developer@example.com",
+            database_url="sqlite:///custom/custom.db",
+        )
+
+        assert settings.database_url == "sqlite:///custom/custom.db"
 
 
 def test_settings_load_from_dotenv() -> None:

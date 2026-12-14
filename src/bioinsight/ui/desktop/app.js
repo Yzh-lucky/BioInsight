@@ -70,6 +70,9 @@ const els = {
   deleteConfirmMessage: document.getElementById('deleteConfirmMessage'),
   cancelDeleteButton: document.getElementById('cancelDeleteButton'),
   confirmDeleteButton: document.getElementById('confirmDeleteButton'),
+  windowMinimize: document.getElementById('windowMinimize'),
+  windowMaximize: document.getElementById('windowMaximize'),
+  windowClose: document.getElementById('windowClose'),
 };
 
 class ApiError extends Error {
@@ -553,7 +556,32 @@ function setupMenus() {
   });
 }
 
+function setupDesktopChrome() {
+  const bridge = window.bioinsightDesktop;
+  if (!bridge) return;
+  document.body.classList.add('is-desktop');
+  const controls = [
+    [els.windowMinimize, () => bridge.minimize(), '最小化'],
+    [els.windowMaximize, () => bridge.toggleMaximize(), '最大化'],
+    [els.windowClose, () => bridge.close(), '关闭'],
+  ];
+  for (const [button, action, label] of controls) {
+    if (!button) continue;
+    button.disabled = false;
+    button.removeAttribute('title');
+    button.setAttribute('aria-label', label);
+    button.addEventListener('click', action);
+  }
+  if (typeof bridge.onMaximizedChange === 'function') {
+    bridge.onMaximizedChange((maximized) => {
+      if (!els.windowMaximize) return;
+      els.windowMaximize.setAttribute('aria-label', maximized ? '还原' : '最大化');
+    });
+  }
+}
+
 async function init() {
+  setupDesktopChrome();
   if (window.GlowBorder && els.appWindow) {
     const radius = parseFloat(getComputedStyle(els.appWindow).borderTopLeftRadius) || 16;
     window.GlowBorder.mount(els.appWindow, { borderRadius: radius });

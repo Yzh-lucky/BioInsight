@@ -70,7 +70,7 @@
   --glow-width: 2px;
   --glow-duration: 10s;
   --mono: "Cascadia Mono", "Cascadia Code", ui-monospace, monospace;
-  --sans: "Noto Sans SC", "Source Han Sans SC", sans-serif;
+  --sans: "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --space-1: 4px;
   --space-2: 8px;
@@ -3114,3 +3114,29 @@ details.brief-abstract p {
     transform: none;
   }
 }
+
+/* ==========================================================================
+   桌面壳：Electron 内容区铺满真实窗口，标题栏承担窗口拖拽
+   ========================================================================== */
+
+body.is-desktop {
+  display: block;
+  background: var(--window);
+}
+
+body.is-desktop .app-window {
+  width: 100vw;
+  height: 100dvh;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+body.is-desktop .titlebar {
+  -webkit-app-region: drag;
+}
+
+body.is-desktop .menu-groups,
+body.is-desktop .window-controls {
+  -webkit-app-region: no-drag;
+}
+

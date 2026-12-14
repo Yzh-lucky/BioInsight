@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title>BioInsight 桌面工作台</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="styles.css?v=20261210r29">
+  <link rel="stylesheet" href="styles.css?v=20261214r30">
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -77,9 +77,9 @@
         </nav>
       </div>
       <div class="window-controls" aria-label="窗口控制">
-        <button class="window-control" type="button" aria-label="最小化" title="桌面包装层中可用" disabled><svg class="icon"><use href="#i-min"></use></svg></button>
-        <button class="window-control" type="button" aria-label="最大化" title="桌面包装层中可用" disabled><svg class="icon"><use href="#i-max"></use></svg></button>
-        <button class="window-control close" type="button" aria-label="关闭" title="桌面包装层中可用" disabled><svg class="icon"><use href="#i-close"></use></svg></button>
+        <button class="window-control" id="windowMinimize" type="button" aria-label="最小化" title="桌面包装层中可用" disabled><svg class="icon"><use href="#i-min"></use></svg></button>
+        <button class="window-control" id="windowMaximize" type="button" aria-label="最大化" title="桌面包装层中可用" disabled><svg class="icon"><use href="#i-max"></use></svg></button>
+        <button class="window-control close" id="windowClose" type="button" aria-label="关闭" title="桌面包装层中可用" disabled><svg class="icon"><use href="#i-close"></use></svg></button>
       </div>
     </header>
 
@@ -241,6 +241,6 @@
   <script src="neural-bg.js?v=20261208"></script>
   <script src="glow-border.js?v=20261208"></script>
   <script src="ripple-button.js?v=20261208r6"></script>
-  <script src="app.js?v=20261210r29"></script>
+  <script src="app.js?v=20261214r30"></script>
 </body>
 </html>

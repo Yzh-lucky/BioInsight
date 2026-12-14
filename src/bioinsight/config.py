@@ -1,17 +1,36 @@
+import os
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _ALLOWED_LOG_LEVELS = frozenset({"CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"})
+_DATA_DIR_ENV = "BIOINSIGHT_DATA_DIR"
+
+
+def _data_dir() -> Path | None:
+    """Return the desktop data directory when the shell configured one."""
+
+    raw = os.environ.get(_DATA_DIR_ENV, "").strip()
+    return Path(raw).expanduser() if raw else None
+
+
+def _env_files() -> tuple[Path, ...]:
+    """Search `.env` in the working directory first, then in the desktop data directory."""
+
+    data_dir = _data_dir()
+    if data_dir is None:
+        return (Path(".env"),)
+    return (Path(".env"), data_dir / ".env")
 
 
 class Settings(BaseSettings):
     """Runtime configuration loaded from environment variables and `.env`."""
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=_env_files(),
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
@@ -46,6 +65,21 @@ class Settings(BaseSettings):
             allowed = ", ".join(sorted(_ALLOWED_LOG_LEVELS))
             raise ValueError(f"log level must be one of: {allowed}")
         return normalized
+
+    @model_validator(mode="before")
+    @classmethod
+    def apply_data_dir(cls, values: Any) -> Any:
+        """Keep the database and artifacts inside the desktop data directory."""
+
+        if not isinstance(values, dict):
+            return values
+        data_dir = _data_dir()
+        if data_dir is None:
+            return values
+        root = data_dir.resolve()
+        values.setdefault("database_url", f"sqlite:///{(root / 'bioinsight.db').as_posix()}")
+        values.setdefault("artifact_dir", root / "artifacts")
+        return values
 
 
 @lru_cache(maxsize=1)
