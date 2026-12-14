@@ -1,7 +1,7 @@
 ## 下载
 
 - Windows 10/11（x64）：`BioInsight-Setup-<版本>-x64.exe`
-- macOS（Apple Silicon）：`BioInsight-<版本>-arm64.dmg`
+- macOS：`BioInsight-<版本>-<arch>.dmg`（Apple Silicon 为 `arm64`）
 
 Intel Mac 暂无预构建包，可按 README 的「本地构建」自行打包。
 
