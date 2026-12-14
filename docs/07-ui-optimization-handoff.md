@@ -864,6 +864,18 @@ UI 修改后至少检查：
 
 ---
 
+### 10.8 按 app-craft-clear 收敛材质与视觉纪律（2026-12-14）
+
+- 依据 skill `app-craft-clear`（V5C）执行深色分支，22 项门禁从 `45/100（3 FAIL / 5 WARN）` 提升到 `100/100（0 FAIL / 0 WARN）`；审计主目标为 `styles.css`（`index.html` 外链样式，单文件审计不适用）。
+- 合规底座：字体栈改为 `"Noto Sans SC", "Source Han Sans SC", sans-serif` 与 `"Cascadia Mono", "Cascadia Code", ui-monospace, monospace`，移除微软雅黑 / Segoe UI / Consolas；两处 `100vh` 改 `100dvh`；`viewport` 补 `viewport-fit=cover`；`body` 增加 `-webkit-tap-highlight-color: transparent` 与 `font-variant-numeric: tabular-nums`；新增 `--sp-1…--sp-8` 空间令牌（与旧 `--space-*` 并存）；按钮类补 `:active { transform: scale(.985) }`。
+- 材质分家：`--inner-tint` 承托卡片内嵌元素（引用行、来源标签去实线框）；顶部菜单、会话三点菜单、刻度预览卡、回底按钮、删除弹窗的背景统一引用 `--glass-ink / --glass-ink-strong`，任务标题栏与右侧证据栏保留原有渐变与半透明底；上述七个表面加 `.glass-grain` 叠 2% 物理微噪点（`feTurbulence`，`z-index:-1` 垫在内容之下）；`.app-window` 底层叠 4% 柔光颗粒。
+- 表镜按钮：`.command-button`、`.toolbar-button`、`.send-button` 用 `::before` + `mask-composite: exclude` 切 1 px 45° 亮棱，`pointermove` 事件委托 + rAF 合帧写入 `--mx/--my`，悬停时棱线提亮并出现指针追光；仅 `(hover: hover) and (pointer: fine)` 生效。
+- 背景与发光：`neural-bg.js` 默认参数改为 `hue 188 / saturation 0.45 / chroma 0.40`；GlowBorder 三色改为深翡翠 `#2F8F7C` → 亮翡翠 `#4FD3B2` → 冷青 `#6FE3C4`，组件 API 与 10s 往返动画机制不变，仅换参。
+- 视觉对齐：`.evidence-item` 网格列 22 → 24 px（与 24 px `.evidence-key` 对齐）；`.record-row` 列 22 → 24 px、`.record-index` 20 → 24 px，分割线改为 `background-position: 36px 100%` 从文字轴起笔；胶囊按钮 `padding-bottom: 1px`；`.pane-heading` 与 `.inspector-title` 标题 13/14 → 15 px；`.menu-groups`、`.record-topline` 间距归一到 8 px。
+- 无障碍：`@media (prefers-reduced-transparency: reduce)` 与 `[data-reduce-transparency="true"]` 双通道回落 `#12181A` 实色并去噪点；「视图」菜单新增「降低透明度」开关（`role="menuitemcheckbox"`，本地记忆，未设置时显示「跟随系统」）；`prefers-reduced-motion` 扩展覆盖 GlowBorder、涟漪与卡片右移。
+- 验证：Chrome CDP 实测 1440×900——`fontFamily` 为 Noto Sans SC、`fontVariantNumeric` 为 `tabular-nums`、窗口高 860 px、右侧栏 `blur(16px) saturate(1.3)`、任务头 `blur(18px)`、菜单 `blur(20px)`、预览卡 `blur(24px)`、噪点层 `opacity 0.04`、按钮棱 `mask-composite: exclude` 且 `padding-bottom: 1px`；悬停按钮 `--mx/--my` 正确写入且追光生效；开关切换后 `[data-reduce-transparency]` 为 true、右栏背景 `rgb(18, 24, 26)`、`backdrop-filter: none`、噪点 0；`horizontalOverflow` 为 0，控制台 0 报错；`ruff check` 与 `pytest -q` 全绿（156 passed）。
+- 未改动：`?v=` 资源版本参数由外部流程维护；后端契约、Streamlit 页面、会话列表信息量、刻度轨逻辑均未触碰。
+
 ## 11. 一句话交接
 
 > 继续把 BioInsight 打磨成一个专业、克制、可追溯的桌面科研工作台：中央回答负责讲清结论，右侧证据负责证明结论，Trace 负责解释过程，所有修改都不能破坏真实 API 和现有功能。

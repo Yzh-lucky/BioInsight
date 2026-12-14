@@ -16,6 +16,7 @@ const state = {
   pendingDeleteSessionId: null,
   deleteConfirmReturnFocus: null,
   taskTitleText: null,
+  drafts: {},
 };
 
 const els = {
@@ -27,6 +28,8 @@ const els = {
   menuToggleLeft: document.getElementById('menuToggleLeft'),
   menuToggleRight: document.getElementById('menuToggleRight'),
   menuFocusInput: document.getElementById('menuFocusInput'),
+  menuToggleTransparency: document.getElementById('menuToggleTransparency'),
+  transparencyState: document.getElementById('transparencyState'),
   menuAbout: document.getElementById('menuAbout'),
   sessionTitle: document.getElementById('sessionTitle'),
   sessionMeta: document.getElementById('sessionMeta'),
@@ -35,6 +38,13 @@ const els = {
   copyTaskButton: document.getElementById('copyTaskButton'),
   messageList: document.getElementById('messageList'),
   conversationScroll: document.getElementById('conversationScroll'),
+  scrollBottomButton: document.getElementById('scrollBottomButton'),
+  centerPane: document.querySelector('.center-pane'),
+  messageRail: document.getElementById('messageRail'),
+  railPreview: document.getElementById('railPreview'),
+  railPreviewUser: document.getElementById('railPreviewUser'),
+  railPreviewTitle: document.getElementById('railPreviewTitle'),
+  railPreviewSummary: document.getElementById('railPreviewSummary'),
   composer: document.getElementById('composer'),
   promptInput: document.getElementById('promptInput'),
   sendButton: document.getElementById('sendButton'),
@@ -101,7 +111,7 @@ function formatTime(value) {
   if (Number.isNaN(date.getTime())) return String(value);
   return new Intl.DateTimeFormat('zh-CN', {
     year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit',
+    hour: '2-digit', minute: '2-digit',
     hour12: false,
   }).format(date);
 }
@@ -178,11 +188,16 @@ function updateSessionUi() {
   const summary = state.sessions.find((item) => item.session_id === state.sessionId);
   const title = state.taskTitleText || summary?.title || '当前会话已建立';
   els.sessionTitle.textContent = title;
-  const statusLabel = TASK_BADGES[state.sessionStatus]?.[0];
-  if (state.taskId) {
-    els.sessionMeta.textContent = statusLabel || '任务已提交';
+  const status = state.sessionStatus;
+  const statusLabel = TASK_BADGES[status]?.[0];
+  // 任务状态已在任务标题处展示，会话卡片只保留进行中的即时状态，避免重复「已完成」
+  const activeStatus = ['created', 'running', 'waiting_for_clarification'].includes(status);
+  if (state.taskId && activeStatus) {
+    els.sessionMeta.textContent = statusLabel || '任务处理中';
   } else if (summary?.message_count) {
     els.sessionMeta.textContent = `${summary.message_count} 条消息 · 可继续追问`;
+  } else if (state.taskId) {
+    els.sessionMeta.textContent = '可继续追问';
   } else {
     els.sessionMeta.textContent = '等待第一个研究问题';
   }
@@ -265,6 +280,7 @@ function syncSessionFromHistory(detail) {
   renderTraceEmpty();
   updateContextAndStatus();
   setInspectorTab('evidence');
+  syncSendButtonState();
 }
 
 function renderSessionHistory() {
@@ -306,7 +322,7 @@ function renderSessionHistory() {
           <summary aria-label="更多操作" title="更多操作"${state.historyLoading ? ' aria-disabled="true"' : ''}>
             <svg class="icon"><use href="#i-more"></use></svg>
           </summary>
-          <div class="history-menu-popover">
+          <div class="history-menu-popover glass-grain">
             <button class="history-delete" type="button" aria-label="删除会话" data-delete-session-id="${escapeAttribute(session.session_id)}"${disabled}>删除</button>
           </div>
         </details>
@@ -380,6 +396,7 @@ async function deleteSession(sessionId) {
         if (!state.sessionId) throw new ApiError('SESSION_CREATE_FAILED', '删除后无法创建新会话', true);
       }
     }
+    delete state.drafts[sessionId];
     showToast('会话已删除');
   } catch (error) {
     showToast(`删除失败 [${error.code || 'ERROR'}]：${error.message || '请稍后重试'}`);
@@ -410,6 +427,7 @@ async function loadSessions({ quiet = true } = {}) {
 
 async function openSession(sessionId, { quiet = false } = {}) {
   if (!sessionId || state.busy) return false;
+  saveComposerDraft(state.sessionId);
   const requestId = ++state.historyRequestId;
   state.historyLoading = true;
   state.historyError = null;
@@ -418,6 +436,7 @@ async function openSession(sessionId, { quiet = false } = {}) {
     const detail = await requestJSON(`/sessions/${encodeURIComponent(sessionId)}`);
     if (requestId !== state.historyRequestId) return false;
     syncSessionFromHistory(detail);
+    restoreComposerDraft(detail.session_id);
     if (!quiet) showToast('已切换会话');
     return true;
   } catch (error) {
@@ -435,11 +454,18 @@ async function openSession(sessionId, { quiet = false } = {}) {
 }
 
 
+function syncSendButtonState() {
+  const ready = !state.busy && Boolean(state.sessionId) && Boolean(els.promptInput.value.trim());
+  els.sendButton.disabled = !ready;
+  // 空输入/无会话/发送中显示静默态，有内容时才点亮为主色
+  els.sendButton.classList.toggle('is-ready', ready);
+}
+
 function setBusy(busy) {
   state.busy = busy;
   els.composer.classList.toggle('is-busy', busy);
   els.promptInput.disabled = busy || !state.sessionId;
-  els.sendButton.disabled = busy || !state.sessionId || !els.promptInput.value.trim();
+  syncSendButtonState();
   els.newSessionButton.disabled = busy;
   els.menuNewSession.disabled = busy;
   els.composerHint.textContent = busy ? 'Agent 正在检索并核验来源…' : 'Enter 发送 · Shift+Enter 换行';
@@ -459,6 +485,18 @@ function setInspectorTab(tab) {
 function syncComposerScroll() {
   // 输入框高度固定，只露出最后一行；更早的内容向上隐藏，滚动位置钉在底部
   els.promptInput.scrollTop = els.promptInput.scrollHeight;
+}
+
+// 按会话隔离未发送的输入草稿：切换会话前存、切换后取
+function saveComposerDraft(sessionId) {
+  if (!sessionId) return;
+  state.drafts[sessionId] = els.promptInput.value;
+}
+
+function restoreComposerDraft(sessionId) {
+  els.promptInput.value = (sessionId && state.drafts[sessionId]) || '';
+  syncComposerScroll();
+  syncSendButtonState();
 }
 
 function positionMenuPopover(menu) {
@@ -523,8 +561,17 @@ async function init() {
   if (window.RippleButton) {
     window.RippleButton.init('.command-button, .send-button, .prompt-shortcut, .toolbar-button, .trace-action, .download-button');
   }
+  setupGlassSurfaces();
   bindEvents();
   renderWelcome();
+  syncMessageRail();
+  layoutScrollBottomButton();
+  if (window.ResizeObserver && els.centerPane) {
+    new ResizeObserver(() => {
+      syncMessageRail();
+      layoutScrollBottomButton();
+    }).observe(els.centerPane);
+  }
   renderInspectorEmpty();
   renderTraceEmpty();
   try {
@@ -700,14 +747,16 @@ function renderServiceError(error) {
 }
 
 function renderMessages() {
+  hideScrollBottomButton();
   if (!state.messages.length) {
     renderWelcome();
+    syncMessageRail();
     return;
   }
-  els.messageList.innerHTML = state.messages.map((message) => {
+  els.messageList.innerHTML = state.messages.map((message, index) => {
     if (message.role === 'user') {
       return `
-        <section class="turn user-turn">
+        <section class="turn user-turn" data-message-index="${index}">
           <div class="user-prompt">
             <p>${escapeHtml(message.content)}</p>
           </div>
@@ -715,7 +764,7 @@ function renderMessages() {
     }
     if (message.loading) {
       return `
-        <section class="turn assistant-turn">
+        <section class="turn assistant-turn" data-message-index="${index}">
           <article class="assistant-report">
             <header class="assistant-report-head">
               <div class="assistant-identity">
@@ -730,14 +779,15 @@ function renderMessages() {
           </article>
         </section>`;
     }
-    return renderAssistantReport(message);
+    return renderAssistantReport(message, index);
   }).join('');
   requestAnimationFrame(() => {
     els.conversationScroll.scrollTop = els.conversationScroll.scrollHeight;
   });
+  syncMessageRail();
 }
 
-function renderAssistantReport(message) {
+function renderAssistantReport(message, index) {
   const payload = message.payload || {};
   const taskId = String(message.taskId || payload.task_id || '');
   const identitySubtitle = payload.status === 'failed'
@@ -758,7 +808,7 @@ function renderAssistantReport(message) {
   }
   const answer = renderMarkdown(payload.answer, taskId, payload.citations || []);
   return `
-    <section class="turn assistant-turn">
+    <section class="turn assistant-turn" data-message-index="${index}">
       <article class="assistant-report">
         <header class="assistant-report-head">
           <div class="assistant-identity">
@@ -767,7 +817,6 @@ function renderAssistantReport(message) {
           </div>
           <div class="paper-meta">
             <span>${escapeHtml(message.completedAt || '')}</span>
-            ${taskId ? `<span>·</span><span class="mono">${escapeHtml(shortId(taskId, 12))}</span>` : ''}
           </div>
         </header>
         <div class="assistant-report-body">
@@ -780,6 +829,407 @@ function renderAssistantReport(message) {
         </div>
       </article>
     </section>`;
+}
+
+/* 消息刻度轨：一条用户消息一个刻度，悬停预览，点击平滑定位 */
+const RAIL_TICK_WIDTH = 26;
+const RAIL_TICK_BASE_SCALE = 8 / RAIL_TICK_WIDTH;
+const RAIL_SCALES = [1, 20 / RAIL_TICK_WIDTH, 14 / RAIL_TICK_WIDTH, 10 / RAIL_TICK_WIDTH];
+const railState = {
+  height: 0,
+  ticks: [],
+  hoverIndex: -1,
+  pendingHoverIndex: -1,
+  currentIndex: -1,
+  previewIndex: -1,
+  sessionId: undefined,
+  suppressPreview: false,
+  scrollFrame: 0,
+  hoverFrame: 0,
+  scrollAnimationFrame: 0,
+  lastJumpIndex: -1,
+  // 点击刻度定位后，暂时锁定该刻度为当前刻度，避免居中显示导致高亮落到上一条
+  pinnedIndex: -1,
+  pinnedScrollTop: 0,
+};
+const reducedMotionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+
+function railMessages() {
+  // 只有用户发送的消息对应刻度，助手回答不单独占用刻度
+  return state.messages.filter((message) => message.role === 'user');
+}
+
+function layoutMessageRail() {
+  if (!els.messageRail || !els.centerPane || !els.conversationScroll) return;
+  const paneRect = els.centerPane.getBoundingClientRect();
+  const scrollRect = els.conversationScroll.getBoundingClientRect();
+  const top = Math.max(0, Math.round(scrollRect.top - paneRect.top + 16));
+  const height = Math.max(0, Math.round(scrollRect.height - 32));
+  railState.height = height;
+  els.messageRail.style.top = `${top}px`;
+  els.messageRail.style.height = `${height}px`;
+  if (railState.previewIndex >= 0) positionRailPreview(railState.previewIndex);
+}
+
+function layoutScrollBottomButton() {
+  if (!els.scrollBottomButton || !els.centerPane || !els.conversationScroll) return;
+  const paneRect = els.centerPane.getBoundingClientRect();
+  const scrollRect = els.conversationScroll.getBoundingClientRect();
+  const gap = Math.max(12, Math.round(paneRect.bottom - scrollRect.bottom + 12));
+  els.scrollBottomButton.style.bottom = `${gap}px`;
+}
+
+function hideScrollBottomButton() {
+  els.scrollBottomButton?.classList.remove('visible');
+}
+
+function syncScrollBottomButton() {
+  const container = els.conversationScroll;
+  if (!container || !els.scrollBottomButton) return;
+  const distance = container.scrollHeight - container.scrollTop - container.clientHeight;
+  els.scrollBottomButton.classList.toggle('visible', distance > 24);
+}
+
+function railSpacing(count) {
+  if (count <= 1) return 12;
+  const fit = (railState.height - 2) / (count - 1);
+  return Math.max(6, Math.min(12, fit));
+}
+
+function railTickTop(index, count, spacing) {
+  const stackHeight = (count - 1) * spacing + 2;
+  // 刻度未占满轨道时整体垂直居中；占满后以最新刻度为准向上溢出
+  const offset = stackHeight <= railState.height
+    ? (railState.height - stackHeight) / 2
+    : railState.height - stackHeight;
+  return offset + index * spacing;
+}
+
+function syncMessageRail() {
+  if (!els.messageRail) return;
+  layoutMessageRail();
+  const count = railMessages().length;
+  const previousCount = railState.ticks.length;
+  const animate = railState.sessionId === state.sessionId;
+  railState.sessionId = state.sessionId;
+
+  if (!animate) {
+    els.messageRail.textContent = '';
+    railState.ticks = [];
+    railState.currentIndex = -1;
+    railState.hoverIndex = -1;
+    railState.previewIndex = -1;
+    railState.lastJumpIndex = -1;
+    railState.pinnedIndex = -1;
+  }
+
+  // 刻度数量变化（新增消息或切换会话）后，不再保留上一次点击的锁定
+  if (count !== previousCount) railState.pinnedIndex = -1;
+
+  while (railState.ticks.length > count) {
+    const tick = railState.ticks.pop();
+    if (animate) {
+      tick.style.setProperty('--rail-scale', '0');
+      tick.style.opacity = '0';
+      window.setTimeout(() => tick.remove(), 190);
+    } else {
+      tick.remove();
+    }
+  }
+
+  const entering = [];
+  while (railState.ticks.length < count) {
+    const tick = document.createElement('span');
+    tick.className = 'message-rail-tick';
+    if (animate) {
+      tick.style.setProperty('--rail-scale', '0');
+      tick.style.opacity = '0';
+    }
+    els.messageRail.appendChild(tick);
+    railState.ticks.push(tick);
+    entering.push(tick);
+  }
+
+  const spacing = railSpacing(count);
+  railState.ticks.forEach((tick, index) => {
+    tick.dataset.railIndex = String(index);
+    tick.style.setProperty('--rail-y', `${railTickTop(index, count, spacing)}px`);
+    if (!entering.includes(tick)) {
+      tick.style.setProperty('--rail-scale', String(RAIL_TICK_BASE_SCALE));
+    }
+  });
+
+  if (entering.length) {
+    requestAnimationFrame(() => {
+      entering.forEach((tick) => {
+        tick.style.setProperty('--rail-scale', String(RAIL_TICK_BASE_SCALE));
+        tick.style.opacity = '1';
+        window.setTimeout(() => {
+          tick.style.opacity = '';
+        }, 220);
+      });
+    });
+  }
+
+  if (count === 0) {
+    railState.currentIndex = -1;
+    hideRailPreview();
+    return;
+  }
+
+  if (railState.hoverIndex >= count) railState.hoverIndex = -1;
+  if (railState.hoverIndex >= 0) applyRailHover(railState.hoverIndex);
+  updateCurrentRailTick();
+}
+
+function updateCurrentRailTick() {
+  if (!railState.ticks.length) {
+    railState.currentIndex = -1;
+    return;
+  }
+  const container = els.conversationScroll;
+  let tickIndex = -1;
+  if (railState.pinnedIndex >= 0) {
+    // 刚通过刻度定位：以被点击的刻度为准，保证与定位到的对话一致
+    tickIndex = Math.min(railState.pinnedIndex, railState.ticks.length - 1);
+  } else {
+    const turns = container.querySelectorAll('.turn[data-message-index]');
+    const topEdge = container.getBoundingClientRect().top + 8;
+    let messageIndex = 0;
+    turns.forEach((turn) => {
+      if (turn.getBoundingClientRect().top <= topEdge) {
+        messageIndex = Number(turn.dataset.messageIndex);
+      }
+    });
+    for (let i = 0; i <= messageIndex && i < state.messages.length; i += 1) {
+      if (state.messages[i].role === 'user') tickIndex += 1;
+    }
+    if (tickIndex < 0) tickIndex = 0;
+    if (tickIndex >= railState.ticks.length) tickIndex = railState.ticks.length - 1;
+  }
+  if (tickIndex === railState.currentIndex) return;
+  railState.currentIndex = tickIndex;
+  railState.ticks.forEach((tick, index) => {
+    tick.classList.toggle('is-current', index === tickIndex);
+  });
+}
+
+function hitRailTick(localX, localY) {
+  const count = railState.ticks.length;
+  if (!count || !els.messageRail) return -1;
+  const railWidth = els.messageRail.getBoundingClientRect().width;
+  if (localX < -2 || localX > railWidth + 4) return -1;
+
+  const spacing = railSpacing(count);
+  // 不要求命中 8×2 px 的可见线条；按相邻刻度的一半间距命中，消除点击死区
+  const tolerance = Math.max(3, Math.min(8, spacing / 2));
+  let nearest = -1;
+  let nearestDistance = Infinity;
+  for (let i = 0; i < count; i += 1) {
+    const top = railTickTop(i, count, spacing) + 1;
+    const distance = Math.abs(localY - top);
+    if (distance <= tolerance && distance < nearestDistance) {
+      nearest = i;
+      nearestDistance = distance;
+    }
+  }
+  return nearest;
+}
+
+function applyRailHover(hoverIndex) {
+  railState.hoverIndex = hoverIndex;
+  railState.ticks.forEach((tick, index) => {
+    const distance = Math.abs(index - hoverIndex);
+    const scale = RAIL_SCALES[distance] ?? RAIL_TICK_BASE_SCALE;
+    tick.style.setProperty('--rail-scale', String(scale));
+    tick.style.backgroundColor = distance === 0
+      ? 'var(--rail-tick-hover)'
+      : distance === 1
+        ? 'var(--rail-tick-near)'
+        : distance === 2
+          ? 'var(--rail-tick-mid)'
+          : '';
+  });
+}
+
+function scheduleRailHover(hoverIndex) {
+  railState.pendingHoverIndex = hoverIndex;
+  if (railState.hoverFrame) return;
+  railState.hoverFrame = requestAnimationFrame(() => {
+    railState.hoverFrame = 0;
+    const next = railState.pendingHoverIndex;
+    railState.pendingHoverIndex = -1;
+    if (next >= 0) applyRailHover(next);
+  });
+}
+
+function resetRailHover() {
+  if (railState.hoverFrame) {
+    cancelAnimationFrame(railState.hoverFrame);
+    railState.hoverFrame = 0;
+  }
+  railState.pendingHoverIndex = -1;
+  railState.hoverIndex = -1;
+  railState.ticks.forEach((tick) => {
+    tick.style.setProperty('--rail-scale', String(RAIL_TICK_BASE_SCALE));
+    tick.style.backgroundColor = '';
+  });
+  hideRailPreview();
+}
+
+function stripRailMarkdown(text) {
+  return String(text || '')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/[#>*_`]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function railPreviewData(tickIndex) {
+  const users = railMessages();
+  const message = users[tickIndex];
+  const userText = message?.content || '';
+  // 刻度只对应用户消息，预览里补充该轮之后的助手回答
+  let assistant = null;
+  const start = state.messages.indexOf(message);
+  if (start >= 0) {
+    for (let i = start + 1; i < state.messages.length; i += 1) {
+      const candidate = state.messages[i];
+      if (candidate.role === 'user') break;
+      if (candidate.role === 'assistant' && !candidate.loading) {
+        assistant = candidate;
+        break;
+      }
+    }
+  }
+  const answer = assistant?.payload?.answer || '';
+  const lines = String(answer).split('\n').map((line) => stripRailMarkdown(line)).filter(Boolean);
+  const title = lines[0] || (assistant ? '已保存本轮回答' : '等待助手回复');
+  let summary = lines.slice(1).join(' ');
+  if (!summary) {
+    summary = assistant
+      ? (ANSWER_STATUS_LABELS[assistant.payload?.answer_status] ? `回答完整度：${ANSWER_STATUS_LABELS[assistant.payload?.answer_status]}` : '本轮回答暂无更多摘要')
+      : '发送问题后将生成回答。';
+  }
+  return {
+    user: userText.trim() || '（空消息）',
+    title,
+    summary,
+  };
+}
+
+function positionRailPreview(tickIndex) {
+  if (!els.railPreview || !els.centerPane || !els.messageRail || !els.conversationScroll) return;
+  const paneRect = els.centerPane.getBoundingClientRect();
+  const scrollRect = els.conversationScroll.getBoundingClientRect();
+  const railRect = els.messageRail.getBoundingClientRect();
+  const count = railState.ticks.length;
+  if (!count) return;
+
+  const height = 168;
+  const spacing = railSpacing(count);
+  const tickCenter = railRect.top + railTickTop(tickIndex, count, spacing) + 1;
+  const minTop = scrollRect.top + 8;
+  const maxTop = scrollRect.bottom - height - 8;
+  let top = tickCenter - height / 2;
+  top = maxTop <= minTop ? minTop : Math.max(minTop, Math.min(top, maxTop));
+
+  const width = Math.max(220, Math.min(420, paneRect.width - 64));
+  const maxLeft = paneRect.right - width - 12;
+  const left = Math.max(paneRect.left + 8, Math.min(railRect.right + 12, maxLeft));
+  els.railPreview.style.left = `${left}px`;
+  els.railPreview.style.top = `${top}px`;
+  els.railPreview.style.width = `${width}px`;
+}
+
+function showRailPreview(tickIndex) {
+  if (!els.railPreview) return;
+  if (tickIndex !== railState.previewIndex) {
+    const data = railPreviewData(tickIndex);
+    els.railPreviewUser.textContent = data.user;
+    els.railPreviewTitle.textContent = data.title;
+    els.railPreviewSummary.textContent = data.summary;
+    railState.previewIndex = tickIndex;
+  }
+  positionRailPreview(tickIndex);
+  els.railPreview.classList.add('visible');
+}
+
+function hideRailPreview() {
+  if (!els.railPreview) return;
+  railState.previewIndex = -1;
+  els.railPreview.classList.remove('visible');
+}
+
+function easeOutCubic(progress) {
+  return 1 - (1 - progress) ** 3;
+}
+
+function cancelRailScroll() {
+  if (!railState.scrollAnimationFrame) return;
+  cancelAnimationFrame(railState.scrollAnimationFrame);
+  railState.scrollAnimationFrame = 0;
+}
+
+function railScrollTo(target) {
+  const container = els.conversationScroll;
+  if (!container) return;
+  const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+  const destination = Math.max(0, Math.min(target, maxScroll));
+  cancelRailScroll();
+  if (reducedMotionQuery?.matches) {
+    container.scrollTop = destination;
+    updateCurrentRailTick();
+    return;
+  }
+  const start = container.scrollTop;
+  const distance = destination - start;
+  if (Math.abs(distance) < 2) {
+    container.scrollTop = destination;
+    updateCurrentRailTick();
+    return;
+  }
+  const duration = Math.min(420, Math.max(220, Math.abs(distance) * 0.45));
+  const startedAt = performance.now();
+  const step = (now) => {
+    const progress = Math.min(1, (now - startedAt) / duration);
+    container.scrollTop = start + distance * easeOutCubic(progress);
+    if (progress < 1) {
+      railState.scrollAnimationFrame = requestAnimationFrame(step);
+    } else {
+      railState.scrollAnimationFrame = 0;
+      updateCurrentRailTick();
+    }
+  };
+  railState.scrollAnimationFrame = requestAnimationFrame(step);
+}
+
+function railJumpTo(tickIndex) {
+  const users = railMessages();
+  const message = users[tickIndex];
+  if (!message) return;
+  const messageIndex = state.messages.indexOf(message);
+  if (messageIndex < 0) return;
+  const turn = els.conversationScroll.querySelector(`.turn[data-message-index="${messageIndex}"]`);
+  if (!turn) return;
+  const container = els.conversationScroll;
+  const targetNode = turn.querySelector('.user-prompt') || turn;
+  const containerRect = container.getBoundingClientRect();
+  const targetRect = targetNode.getBoundingClientRect();
+  const desiredTop = Math.max(16, (container.clientHeight - targetRect.height) / 2);
+  const target = container.scrollTop + (targetRect.top - containerRect.top) - desiredTop;
+  const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+
+  railState.pinnedIndex = tickIndex;
+  railState.pinnedScrollTop = Math.max(0, Math.min(target, maxScroll));
+  railScrollTo(target);
+  targetNode.classList.remove('rail-flash');
+  void targetNode.offsetWidth;
+  targetNode.classList.add('rail-flash');
+  window.setTimeout(() => targetNode.classList.remove('rail-flash'), 1300);
+  hideRailPreview();
+  railState.suppressPreview = true;
+  railState.lastJumpIndex = tickIndex;
 }
 
 function evidenceDomId(taskId, key) {
@@ -898,17 +1348,17 @@ function renderInspectorEmpty() {
   els.traceTabCount.textContent = '—';
   els.evidenceInspector.innerHTML = `
     <section class="inspector-section">
-      <div class="inspector-section-head"><h3>当前任务</h3><span>等待</span></div>
-      <div class="inspector-empty"><strong>等待本轮检索</strong>发送问题后，这里会汇总任务状态、引用来源、会话上下文与序列 artifact。</div>
+      <div class="inspector-section-head"><h3>本轮概览</h3><span>等待</span></div>
+      <div class="inspector-empty"><strong>等待本轮检索</strong>发送问题后，这里会汇总引用来源、会话上下文与序列 artifact。</div>
     </section>
-    <section class="inspector-section">
-      <div class="inspector-section-head"><h3>来源策略</h3><span>已校验</span></div>
+    <details class="inspector-details">
+      <summary>来源策略</summary>
       <ul class="context-list">
         <li><svg class="icon"><use href="#i-check"></use></svg>PMID、DOI 与 accession 只来自工具证据</li>
         <li><svg class="icon"><use href="#i-check"></use></svg>回答引用由后端确定性渲染</li>
         <li><svg class="icon"><use href="#i-shield"></use></svg>不展示密钥、堆栈或私有思维链</li>
       </ul>
-    </section>`;
+    </details>`;
 }
 
 function renderInspector() {
@@ -945,34 +1395,27 @@ function renderInspector() {
   if (!contextRows.length) {
     contextRows.push('<li><svg class="icon"><use href="#i-info"></use></svg>任务状态已保存，暂未返回结构化实体。</li>');
   }
-  const status = TASK_BADGES[payload.status]?.[0] || '已完成';
+  const counts = [];
+  if (articles.length) counts.push(`${articles.length} 篇文献`);
+  if (artifacts.length) counts.push(`${artifacts.length} 个序列`);
   els.evidenceInspector.innerHTML = `
     <section class="inspector-section">
-      <div class="inspector-section-head"><h3>任务状态</h3></div>
-      <div class="task-summary">
-        <div class="summary-cell"><span>状态</span><strong>${escapeHtml(status)}</strong></div>
-        <div class="summary-cell"><span>回答完整度</span><strong>${escapeHtml(answerStatusLabel(payload.answer_status))}</strong></div>
-        <div class="summary-cell"><span>文献来源</span><strong>${articles.length} records</strong></div>
-        <div class="summary-cell"><span>序列 artifact</span><strong>${artifacts.length} files</strong></div>
-      </div>
-    </section>
-    <section class="inspector-section">
-      <div class="inspector-section-head"><h3>本轮引用</h3><span>${citations.length} 条已校验</span></div>
-      ${evidenceItems ? `<div class="evidence-group">${evidenceItems}</div>` : '<div class="inspector-empty"><strong>暂无引用</strong>本轮回答没有返回可引用的 evidence 或 artifact。</div>'}
-    </section>
-    <section class="inspector-section">
-      <div class="inspector-section-head"><h3>当前上下文</h3><span>会话状态</span></div>
+      <div class="inspector-section-head"><h3>本轮概览</h3><span>${counts.length ? counts.join(' · ') : '暂无引用'}</span></div>
       <ul class="context-list">${contextRows.join('')}</ul>
     </section>
     <section class="inspector-section">
-      <div class="inspector-section-head"><h3>来源完整性</h3><span>接口已校验</span></div>
+      <div class="inspector-section-head"><h3>本轮引用</h3><span>${citations.length ? `${citations.length} 条已校验` : ''}</span></div>
+      ${evidenceItems ? `<div class="evidence-group">${evidenceItems}</div>` : '<div class="inspector-empty"><strong>暂无引用</strong>本轮回答未返回可引用的来源。</div>'}
+    </section>
+    <details class="inspector-details">
+      <summary>来源与校验</summary>
       <ul class="context-list">
         <li><svg class="icon"><use href="#i-check"></use></svg>${citations.length} 条引用来自本轮任务响应</li>
         <li><svg class="icon"><use href="#i-check"></use></svg>${artifacts.length} 个 artifact 具备来源与检索时间</li>
         <li><svg class="icon"><use href="#i-shield"></use></svg>未在界面中暴露凭据或堆栈</li>
         <li><svg class="icon"><use href="#i-clock"></use></svg>任务 ID：${escapeHtml(shortId(state.taskId || '—', 18))}</li>
       </ul>
-    </section>`;
+    </details>`;
 }
 
 function traceBadge(label, tone = 'success') {
@@ -1065,6 +1508,7 @@ function updateContextAndStatus() {
 
 async function createSession({ quiet = false } = {}) {
   if (state.busy) return;
+  saveComposerDraft(state.sessionId);
   try {
     const payload = await requestJSON('/sessions', { method: 'POST' });
     state.sessionId = payload.session_id;
@@ -1075,6 +1519,7 @@ async function createSession({ quiet = false } = {}) {
     state.trace = null;
     state.taskTitleText = '新的研究问题';
     state.sessionStatus = null;
+    restoreComposerDraft(payload.session_id);
     updateTaskHeader('新的研究问题');
     renderMessages();
     renderInspectorEmpty();
@@ -1085,6 +1530,7 @@ async function createSession({ quiet = false } = {}) {
     updateSessionUi();
     renderSessionHistory();
     if (!quiet) showToast('已创建新的检索会话，历史会话已保留');
+    syncSendButtonState();
     els.promptInput.focus();
   } catch (error) {
     renderServiceError(error);
@@ -1105,6 +1551,7 @@ async function sendPrompt() {
   state.messages.push({ role: 'assistant', loading: true, startedAt });
   state.busy = true;
   els.promptInput.value = '';
+  delete state.drafts[state.sessionId];
   syncComposerScroll();
   setBusy(true);
   renderMessages();
@@ -1252,7 +1699,7 @@ function setPaneCollapsed(side, collapsed) {
 function bindEvents() {
   els.promptInput.addEventListener('input', () => {
     syncComposerScroll();
-    els.sendButton.disabled = state.busy || !state.sessionId || !els.promptInput.value.trim();
+    syncSendButtonState();
   });
   els.promptInput.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.shiftKey) {
@@ -1292,7 +1739,7 @@ function bindEvents() {
     if (promptButton) {
       els.promptInput.value = promptButton.dataset.prompt;
       syncComposerScroll();
-      els.sendButton.disabled = !state.sessionId;
+      syncSendButtonState();
       els.promptInput.focus();
       return;
     }
@@ -1305,11 +1752,79 @@ function bindEvents() {
     if (download) downloadArtifact(download);
   });
 
+  // 消息刻度轨：悬停放大并预览，点击定位到对应消息
+  els.messageRail.addEventListener('pointermove', (event) => {
+    const rect = els.messageRail.getBoundingClientRect();
+    const tickIndex = hitRailTick(event.clientX - rect.left, event.clientY - rect.top);
+    if (tickIndex < 0) {
+      if (railState.hoverIndex >= 0 || railState.hoverFrame) resetRailHover();
+      return;
+    }
+    if (railState.suppressPreview && tickIndex !== railState.lastJumpIndex) {
+      railState.suppressPreview = false;
+    }
+    if (tickIndex !== railState.hoverIndex) scheduleRailHover(tickIndex);
+    if (!railState.suppressPreview) showRailPreview(tickIndex);
+  });
+
+  els.messageRail.addEventListener('pointerleave', () => {
+    railState.suppressPreview = false;
+    railState.lastJumpIndex = -1;
+    resetRailHover();
+  });
+
+  els.messageRail.addEventListener('pointercancel', () => {
+    railState.suppressPreview = false;
+    resetRailHover();
+  });
+
+  els.messageRail.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    const rect = els.messageRail.getBoundingClientRect();
+    // 以坐标命中而不是 event.target 命中，避免 8×2px 可见线条造成点击死区
+    const tickIndex = hitRailTick(event.clientX - rect.left, event.clientY - rect.top);
+    if (tickIndex < 0) return;
+    event.preventDefault();
+    railJumpTo(tickIndex);
+  });
+
+  els.conversationScroll.addEventListener('wheel', () => {
+    cancelRailScroll();
+    // 滚轮滚动后再判断位置，避免从底部向上滚动的第一下被误判为仍在底部
+    requestAnimationFrame(syncScrollBottomButton);
+  }, { passive: true });
+  els.conversationScroll.addEventListener('touchstart', cancelRailScroll, { passive: true });
+
+  els.scrollBottomButton?.addEventListener('click', () => {
+    const container = els.conversationScroll;
+    if (!container) return;
+    railScrollTo(container.scrollHeight);
+  });
+
+  els.conversationScroll.addEventListener('scroll', () => {
+    if (railState.scrollFrame) return;
+    railState.scrollFrame = requestAnimationFrame(() => {
+      railState.scrollFrame = 0;
+      // 程序化滚动期间保持锁定；用户明显滚离定位点后恢复按视口顶部计算
+      if (railState.pinnedIndex >= 0 && !railState.scrollAnimationFrame) {
+        const threshold = Math.max(80, els.conversationScroll.clientHeight * 0.3);
+        if (Math.abs(els.conversationScroll.scrollTop - railState.pinnedScrollTop) > threshold) {
+          railState.pinnedIndex = -1;
+        }
+      }
+      const container = els.conversationScroll;
+      if (container.scrollHeight - container.scrollTop - container.clientHeight <= 24) {
+        hideScrollBottomButton();
+      }
+      updateCurrentRailTick();
+    });
+  }, { passive: true });
+
   document.querySelectorAll('.prompt-shortcut').forEach((button) => {
     button.addEventListener('click', () => {
       els.promptInput.value = button.dataset.prompt || '';
       syncComposerScroll();
-      els.sendButton.disabled = !state.sessionId;
+      syncSendButtonState();
       els.promptInput.focus();
     });
   });
@@ -1399,6 +1914,8 @@ function bindEvents() {
     if (event.key === 'Escape') {
       closeMenus();
       closeHistoryMenus();
+      railState.suppressPreview = false;
+      resetRailHover();
       return;
     }
     const ctrl = event.ctrlKey || event.metaKey;
@@ -1417,6 +1934,61 @@ function bindEvents() {
 
   setupMenus();
   setupSplitters();
+}
+
+const REDUCE_TRANSPARENCY_KEY = 'bioinsight.reduce-transparency';
+
+function setupGlassSurfaces() {
+  // 表镜追光：事件委托 + rAF 合帧，只在精准指针设备上启用
+  if (window.matchMedia('(hover: hover) and (pointer: fine)').matches) {
+    let frame = 0;
+    document.addEventListener('pointermove', (event) => {
+      const target = event.target instanceof Element
+        ? event.target.closest('.command-button, .toolbar-button, .send-button')
+        : null;
+      if (!target) return;
+      const rect = target.getBoundingClientRect();
+      const mx = `${event.clientX - rect.left}px`;
+      const my = `${event.clientY - rect.top}px`;
+      if (frame) cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        target.style.setProperty('--mx', mx);
+        target.style.setProperty('--my', my);
+      });
+    }, { passive: true });
+  }
+
+  // 降低透明度：显式选择优先，未选择时跟随系统
+  const media = window.matchMedia('(prefers-reduced-transparency: reduce)');
+  let stored = null;
+  try {
+    stored = window.localStorage.getItem(REDUCE_TRANSPARENCY_KEY);
+  } catch (error) {
+    stored = null;
+  }
+  const apply = () => {
+    const enabled = stored === null ? media.matches : stored === 'true';
+    document.documentElement.dataset.reduceTransparency = enabled ? 'true' : 'false';
+    if (!els.menuToggleTransparency) return;
+    els.menuToggleTransparency.setAttribute('aria-checked', String(enabled));
+    if (els.transparencyState) {
+      els.transparencyState.textContent = stored === null ? '跟随系统' : enabled ? '开' : '关';
+    }
+  };
+  if (els.menuToggleTransparency) {
+    els.menuToggleTransparency.addEventListener('click', () => {
+      const enabled = stored === null ? media.matches : stored === 'true';
+      stored = enabled ? 'false' : 'true';
+      try {
+        window.localStorage.setItem(REDUCE_TRANSPARENCY_KEY, stored);
+      } catch (error) {
+        // 隐私模式无法持久化时，仅本次生效
+      }
+      apply();
+    });
+  }
+  media.addEventListener('change', apply);
+  apply();
 }
 
 function setupSplitters() {

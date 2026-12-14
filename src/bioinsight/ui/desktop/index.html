@@ -2,11 +2,11 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
   <title>BioInsight 桌面工作台</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="styles.css?v=20261209r6">
+  <link rel="stylesheet" href="styles.css?v=20261210r29">
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -17,6 +17,7 @@
     <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"></path></symbol>
     <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"></path></symbol>
     <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"></path></symbol>
+    <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"></path></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="11" height="11" rx="2"></rect><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"></path></symbol>
     <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9"></path><path d="M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"></path></symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 20h16"></path></symbol>
@@ -50,23 +51,25 @@
         <nav class="menu-groups" aria-label="应用菜单">
           <details class="menu-dropdown">
             <summary>会话</summary>
-            <div class="menu-popover">
+            <div class="menu-popover glass-grain">
               <button class="menu-item" id="menuNewSession" type="button">新建会话<span class="shortcut">Ctrl N</span></button>
               <button class="menu-item" id="menuCopySession" type="button">复制会话 ID<span class="shortcut"></span></button>
             </div>
           </details>
           <details class="menu-dropdown">
             <summary>视图</summary>
-            <div class="menu-popover">
+            <div class="menu-popover glass-grain">
               <button class="menu-item" id="menuToggleLeft" type="button">显示 / 隐藏会话栏<span class="shortcut">Ctrl B</span></button>
               <button class="menu-item" id="menuToggleRight" type="button">显示 / 隐藏证据栏<span class="shortcut">Ctrl Shift B</span></button>
               <div class="menu-separator"></div>
               <button class="menu-item" id="menuFocusInput" type="button">聚焦问题输入框<span class="shortcut">Ctrl L</span></button>
+              <div class="menu-separator"></div>
+              <button class="menu-item" id="menuToggleTransparency" type="button" role="menuitemcheckbox" aria-checked="false">降低透明度<span class="shortcut" id="transparencyState">跟随系统</span></button>
             </div>
           </details>
           <details class="menu-dropdown">
             <summary>帮助</summary>
-            <div class="menu-popover">
+            <div class="menu-popover glass-grain">
               <a class="menu-item" href="/docs" target="_blank" rel="noopener noreferrer">打开 API 文档<span class="shortcut"></span></a>
               <button class="menu-item" id="menuAbout" type="button">关于 BioInsight<span class="shortcut"></span></button>
             </div>
@@ -143,7 +146,14 @@
       <div class="splitter" tabindex="0" role="separator" aria-label="调整会话栏宽度" data-resize="left"></div>
 
       <main class="center-pane">
-        <header class="task-header">
+        <div class="message-rail" id="messageRail" aria-hidden="true"></div>
+        <div class="rail-preview glass-grain" id="railPreview" aria-hidden="true">
+          <p class="rail-preview-user" id="railPreviewUser"></p>
+          <p class="rail-preview-title" id="railPreviewTitle"></p>
+          <p class="rail-preview-summary" id="railPreviewSummary"></p>
+          <svg class="rail-preview-bookmark" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 4.5h11a1 1 0 0 1 1 1v14.4l-6.5-4.3-6.5 4.3V5.5a1 1 0 0 1 1-1z"/></svg>
+        </div>
+        <header class="task-header glass-grain">
           <div class="task-heading">
             <h2 class="task-title" id="taskTitle">新的研究问题</h2>
             <div class="task-badges" id="taskBadges">
@@ -161,21 +171,25 @@
           <div class="message-list" id="messageList"></div>
         </div>
 
+        <button class="scroll-bottom-button" id="scrollBottomButton" type="button" aria-label="滚动到最新消息">
+          <svg class="icon" aria-hidden="true"><use href="#i-arrow-down"></use></svg>
+        </button>
+
         <footer class="composer" id="composer">
           <div class="composer-box">
-            <textarea id="promptInput" rows="1" aria-label="研究问题" placeholder="输入研究问题，例如：查询人类 TP53 的最新文献并获取 canonical cDNA 序列…"></textarea>
+            <textarea id="promptInput" rows="1" aria-label="研究问题" placeholder="输入研究问题，例如：查询 TP53 最新文献并获取 cDNA 序列"></textarea>
             <button class="send-button" id="sendButton" type="button" aria-label="发送问题" disabled><svg class="icon"><use href="#i-send"></use></svg></button>
           </div>
           <div class="composer-actions">
             <div class="attachment-tags" id="contextTags">
               <span class="attachment-tag"><svg class="icon"><use href="#i-book"></use></svg>等待创建会话</span>
             </div>
-            <span id="composerHint">Enter 发送 · Shift+Enter 换行</span>
+            <span class="composer-hint" id="composerHint">Enter 发送 · Shift+Enter 换行</span>
           </div>
         </footer>
       </main>      <div class="splitter" tabindex="0" role="separator" aria-label="调整证据栏宽度" data-resize="right"></div>
 
-      <aside class="right-pane" aria-label="证据检查器">
+      <aside class="right-pane glass-grain" aria-label="证据检查器">
         <header class="inspector-head">
           <div class="inspector-title">
             <h2>证据检查器</h2>
@@ -211,7 +225,7 @@
   </div>
 
   <div class="delete-confirm-modal" id="deleteConfirmModal" hidden>
-    <section class="delete-confirm-card" role="dialog" aria-modal="true" aria-labelledby="deleteConfirmTitle" aria-describedby="deleteConfirmMessage">
+    <section class="delete-confirm-card glass-grain" role="dialog" aria-modal="true" aria-labelledby="deleteConfirmTitle" aria-describedby="deleteConfirmMessage">
       <div class="delete-confirm-icon" aria-hidden="true"><svg class="icon"><use href="#i-alert"></use></svg></div>
       <h2 id="deleteConfirmTitle">删除这个会话？</h2>
       <p id="deleteConfirmMessage">相关消息、证据和任务记录会被删除，此操作不可撤销。</p>
@@ -227,6 +241,6 @@
   <script src="neural-bg.js?v=20261208"></script>
   <script src="glow-border.js?v=20261208"></script>
   <script src="ripple-button.js?v=20261208r6"></script>
-  <script src="app.js?v=20261209r6"></script>
+  <script src="app.js?v=20261210r29"></script>
 </body>
 </html>

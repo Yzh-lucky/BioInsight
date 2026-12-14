@@ -5,9 +5,9 @@
  *   borderRadius = 10    圆角，写入 --border-radius
  *   borderWidth  = 2     描边宽度，写入 --border-width
  *   duration     = 10    动画时长（秒），写入 --glow-duration
- *   color1       = "#A07CFE"  紫
- *   color2       = "#FE8FB5"  粉
- *   color3       = "#FFBE7B"  橙
+ *   color1       = "#2F8F7C"  深翡翠
+ *   color2       = "#4FD3B2"  亮翡翠
+ *   color3       = "#6FE3C4"  冷青
  *
  * 用法：GlowBorder.mount(container, { borderRadius: 16 })
  * 组件会在容器内创建 / 复用 .glow-border 覆盖层，仅通过 CSS 变量驱动，
@@ -20,9 +20,9 @@
     borderRadius: 10,
     borderWidth: 2,
     duration: 10,
-    color1: '#A07CFE',
-    color2: '#FE8FB5',
-    color3: '#FFBE7B',
+    color1: '#2F8F7C',
+    color2: '#4FD3B2',
+    color3: '#6FE3C4',
   };
 
   function mount(container, options) {

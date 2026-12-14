@@ -2,9 +2,9 @@
  * NeuralBg —— 动态神经背景（vanilla JS，等价于 Vue 版 <NeuralBg /> 组件）
  *
  * 对应 Vue 组件的 props（均带默认值）：
- *   hue        色相，0–360，默认 200
- *   saturation 饱和度，0–1，默认 0.8
- *   chroma     色度（发光强度），0–1，默认 0.6
+ *   hue        色相，0–360，默认 188
+ *   saturation 饱和度，0–1，默认 0.45
+ *   chroma     色度（发光强度），0–1，默认 0.40
  *
  * 用法：NeuralBg.init(canvas, { hue, saturation, chroma })
  * 也可以在 init 之前修改 window.NEURAL_BG_CONFIG 做全局配置。
@@ -12,7 +12,7 @@
 (function () {
   'use strict';
 
-  const DEFAULTS = { hue: 200, saturation: 0.8, chroma: 0.6 };
+  const DEFAULTS = { hue: 188, saturation: 0.45, chroma: 0.4 };
   window.NEURAL_BG_CONFIG = Object.assign({}, DEFAULTS);
 
   const LINK_DISTANCE = 168;      // 连线距离阈值 px
