@@ -33,3 +33,9 @@ coverage.xml
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# 桌面打包产物
+dist/
+build/sidecar/
+desktop/node_modules/
+desktop/release/

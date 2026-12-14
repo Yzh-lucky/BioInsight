@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'">
+  <title>BioInsight 设置</title>
+  <link rel="stylesheet" href="setup.css">
+</head>
+<body>
+  <main class="setup">
+    <header class="setup-head">
+      <span class="setup-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M8 3c0 4 8 5 8 9s-8 5-8 9"></path><path d="M16 3c0 4-8 5-8 9s8 5 8 9"></path><path d="M9.2 6.2c1.9.6 3.7.6 5.6 0"></path><path d="M9.2 11.8c1.9.6 3.7.6 5.6 0"></path><path d="M9.2 17.8c1.9.6 3.7.6 5.6 0"></path></svg>
+      </span>
+      <div>
+        <h1>首次配置</h1>
+        <p>填写模型与 NCBI 信息后即可开始使用。配置只保存在本机用户数据目录，不会随安装包分发。</p>
+      </div>
+    </header>
+
+    <form id="setupForm" novalidate>
+      <div class="field">
+        <label for="llmBaseUrl">LLM 接口地址</label>
+        <input id="llmBaseUrl" name="LLM_BASE_URL" type="url" autocomplete="off" spellcheck="false" placeholder="https://api.deepseek.com">
+      </div>
+      <div class="field">
+        <label for="llmModel">模型名称</label>
+        <input id="llmModel" name="LLM_MODEL" type="text" autocomplete="off" spellcheck="false" placeholder="deepseek-chat">
+      </div>
+      <div class="field">
+        <label for="llmApiKey">模型 API Key</label>
+        <input id="llmApiKey" name="LLM_API_KEY" type="password" autocomplete="off" spellcheck="false" placeholder="sk-…">
+      </div>
+      <div class="field">
+        <label for="ncbiEmail">NCBI 联系邮箱</label>
+        <input id="ncbiEmail" name="NCBI_EMAIL" type="email" autocomplete="off" spellcheck="false" placeholder="you@example.com">
+      </div>
+      <div class="field">
+        <label for="ncbiApiKey">NCBI API Key<span class="optional">可选</span></label>
+        <input id="ncbiApiKey" name="NCBI_API_KEY" type="password" autocomplete="off" spellcheck="false" placeholder="提高 E-utilities 速率上限">
+      </div>
+
+      <p class="setup-status" id="status" role="status" aria-live="polite"></p>
+
+      <footer class="setup-actions">
+        <button class="button ghost" id="cancelButton" type="button">退出</button>
+        <button class="button primary" id="saveButton" type="submit">保存并启动</button>
+      </footer>
+    </form>
+  </main>
+  <script src="setup.js"></script>
+</body>
+</html>
