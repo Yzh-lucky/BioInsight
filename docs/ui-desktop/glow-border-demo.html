@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GlowBorder — Inspira UI 演示</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      background: #000;
+    }
+
+    body {
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: "Microsoft YaHei UI", "Noto Sans SC", "Segoe UI", sans-serif;
+    }
+
+    .glow-demo {
+      position: relative;
+      width: 100%;
+      height: 500px;
+      overflow: hidden;
+      border-radius: 10px;
+      background: #000;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .glow-demo__text {
+      margin: 0;
+      font-size: 72px;
+      font-weight: 600;
+      line-height: 1;
+      white-space: pre-wrap;
+      background-image: linear-gradient(to bottom, #ffffff, rgba(63, 63, 70, 0.75));
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+
+    /* GlowBorder 组件本体 */
+    .glow-border {
+      --border-radius: 10px;
+      --border-width: 2px;
+      --glow-duration: 10s;
+      --glow-color-1: #a07cfe;
+      --glow-color-2: #fe8fb5;
+      --glow-color-3: #ffbe7b;
+      position: absolute;
+      inset: 0;
+      z-index: 2;
+      padding: var(--border-width);
+      border-radius: var(--border-radius);
+      pointer-events: none;
+      background-image: radial-gradient(
+        circle,
+        transparent,
+        transparent,
+        var(--glow-color-1),
+        var(--glow-color-2),
+        var(--glow-color-3),
+        transparent,
+        transparent
+      );
+      background-size: 300% 300%;
+      background-position: 0% 0%;
+      mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+      -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+      mask-composite: exclude;
+      -webkit-mask-composite: xor;
+      animation: glow-border-pulse var(--glow-duration) linear infinite;
+      will-change: background-position;
+    }
+
+    @keyframes glow-border-pulse {
+      0% {
+        background-position: 0% 0%;
+      }
+      50% {
+        background-position: 100% 100%;
+      }
+      100% {
+        background-position: 0% 0%;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="glow-demo">
+    <div class="glow-border" aria-hidden="true"></div>
+    <p class="glow-demo__text">Glow Border</p>
+  </div>
+</body>
+</html>

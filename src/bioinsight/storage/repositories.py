@@ -1,6 +1,6 @@
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from bioinsight.domain.models import TaskState
@@ -27,6 +27,26 @@ class SessionRepository:
 
     def get(self, session_id: str) -> SessionRecord | None:
         return self.session.get(SessionRecord, session_id)
+
+    def list_all(self) -> list[SessionRecord]:
+        statement = select(SessionRecord).order_by(
+            SessionRecord.created_at.desc(),
+            SessionRecord.session_id.desc(),
+        )
+        return list(self.session.scalars(statement))
+
+    def delete(self, session_id: str) -> bool:
+        if self.get(session_id) is None:
+            return False
+        task_ids = select(TaskRecord.task_id).where(TaskRecord.session_id == session_id)
+        self.session.execute(delete(LLMUsageRecord).where(LLMUsageRecord.task_id.in_(task_ids)))
+        self.session.execute(delete(ToolCallRecord).where(ToolCallRecord.task_id.in_(task_ids)))
+        self.session.execute(delete(TaskRecord).where(TaskRecord.session_id == session_id))
+        self.session.execute(delete(MessageRecord).where(MessageRecord.session_id == session_id))
+        self.session.execute(delete(SessionRecord).where(SessionRecord.session_id == session_id))
+        self.session.commit()
+        return True
+
 
     def add_message(
         self,
@@ -106,6 +126,14 @@ class TaskRepository:
         if record is None:
             return None
         return TaskState.model_validate(record.state_json)
+
+    def list_records_for_session(self, session_id: str) -> list[TaskRecord]:
+        statement = (
+            select(TaskRecord)
+            .where(TaskRecord.session_id == session_id)
+            .order_by(TaskRecord.created_at, TaskRecord.task_id)
+        )
+        return list(self.session.scalars(statement))
 
 
 class ToolCallRepository:

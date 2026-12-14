@@ -289,6 +289,33 @@ def send_message(client: TestClient, session_id: str, message: str = "查询 TP5
     return response.json()
 
 
+def test_desktop_ui_is_served(api_client: TestClient) -> None:
+    redirect = api_client.get("/", follow_redirects=False)
+    assert redirect.status_code in {302, 307}
+    assert redirect.headers["location"] == "/app/"
+
+    page = api_client.get("/app/")
+    assert page.status_code == 200
+    assert "BioInsight 桌面工作台" in page.text
+    assert "sessionHistory" in page.text
+    assert "历史会话" in page.text
+    assert "app.js" in page.text
+
+    script = api_client.get("/app/app.js")
+    assert script.status_code == 200
+    assert "sendPrompt" in script.text
+    assert "loadSessions" in script.text
+    assert "openSession" in script.text
+    assert "renderSessionHistory" in script.text
+    assert "historyPayloadFromTask" in script.text
+    assert "deleteSession" in script.text
+    assert "data-delete-session-id" in script.text
+    assert "history-more" in script.text
+    assert "deleteConfirmModal" in page.text
+    assert "openDeleteConfirm" in script.text
+    assert "confirmDeleteSession" in script.text
+
+
 def test_health_endpoint(api_client: TestClient) -> None:
     response = api_client.get("/health")
 
@@ -409,3 +436,99 @@ def test_openapi_contains_required_routes(api_client: TestClient) -> None:
         "/tasks/{task_id}/trace",
         "/artifacts/{artifact_id}",
     }.issubset(paths)
+    assert "get" in paths["/sessions"]
+    assert "get" in paths["/sessions/{session_id}"]
+    assert "delete" in paths["/sessions/{session_id}"]
+
+
+def test_session_history_lists_and_restores_saved_conversation(api_client: TestClient) -> None:
+    first_session_id = create_session(api_client)
+    first_message = send_message(api_client, first_session_id, "查询 TP53 的文献与序列")
+    first_task_id = first_message["task_id"]
+
+    second_session_id = create_session(api_client)
+    send_message(api_client, second_session_id, "查询小鼠 Trp53")
+
+    list_response = api_client.get("/sessions")
+    assert list_response.status_code == 200
+    sessions = list_response.json()["sessions"]
+    assert [item["session_id"] for item in sessions] == [second_session_id, first_session_id]
+    assert sessions[0]["title"] == "查询小鼠 Trp53"
+    assert sessions[0]["message_count"] == 2
+    assert sessions[0]["task_count"] == 1
+    assert sessions[0]["latest_task_status"] == "completed"
+    assert sessions[1]["title"] == "查询 TP53 的文献与序列"
+    assert sessions[1]["preview"]
+
+    detail_response = api_client.get(f"/sessions/{first_session_id}")
+    assert detail_response.status_code == 200
+    detail = detail_response.json()
+    assert detail["session_id"] == first_session_id
+    assert detail["title"] == "查询 TP53 的文献与序列"
+    assert [message["role"] for message in detail["messages"]] == ["user", "assistant"]
+    assert detail["messages"][0]["content"] == "查询 TP53 的文献与序列"
+    assert detail["messages"][1]["task_id"] == first_task_id
+    assert detail["tasks"][0]["task_id"] == first_task_id
+    assert detail["tasks"][0]["status"] == "completed"
+    assert detail["tasks"][0]["evidence"][0]["data"]["pmid"] == "12345678"
+    assert detail["tasks"][0]["artifacts"][0]["accession"] == "NM_000546.6"
+
+    send_message(api_client, first_session_id, "继续查询 TP53")
+    reordered = api_client.get("/sessions").json()["sessions"]
+    assert reordered[0]["session_id"] == first_session_id
+    assert reordered[0]["message_count"] == 4
+    assert reordered[0]["task_count"] == 2
+
+
+def test_empty_session_history_and_missing_session_detail(api_client: TestClient) -> None:
+    empty_response = api_client.get("/sessions")
+    assert empty_response.status_code == 200
+    assert empty_response.json() == {"sessions": []}
+
+    detail_response = api_client.get("/sessions/not-a-session")
+    assert detail_response.status_code == 404
+    assert detail_response.json()["error"]["code"] == "NOT_FOUND"
+    assert "not-a-session" in detail_response.json()["error"]["message"]
+
+
+def test_delete_session_removes_owned_history_and_keeps_other_sessions(
+    api_client: TestClient,
+) -> None:
+    kept_session_id = create_session(api_client)
+    kept_message = send_message(api_client, kept_session_id, "保留这个会话")
+    kept_task_id = kept_message["task_id"]
+
+    deleted_session_id = create_session(api_client)
+    deleted_message = send_message(api_client, deleted_session_id, "删除这个会话")
+    deleted_task_id = deleted_message["task_id"]
+
+    services = api_client.app.state.services
+    assert services.session_repository.get(deleted_session_id) is not None
+    assert services.session_repository.list_messages(deleted_session_id)
+    assert services.task_repository.get_state(deleted_task_id) is not None
+    assert services.tool_call_repository.list_for_task(deleted_task_id)
+    assert services.usage_repository.list_for_task(deleted_task_id)
+
+    response = api_client.delete(f"/sessions/{deleted_session_id}")
+
+    assert response.status_code == 204
+    assert response.content == b""
+    assert services.session_repository.get(deleted_session_id) is None
+    assert services.session_repository.list_messages(deleted_session_id) == []
+    assert services.task_repository.get_state(deleted_task_id) is None
+    assert services.tool_call_repository.list_for_task(deleted_task_id) == []
+    assert services.usage_repository.list_for_task(deleted_task_id) == []
+
+    remaining_sessions = api_client.get("/sessions").json()["sessions"]
+    assert [item["session_id"] for item in remaining_sessions] == [kept_session_id]
+    assert api_client.get(f"/sessions/{kept_session_id}").status_code == 200
+    assert api_client.get(f"/tasks/{kept_task_id}").status_code == 200
+    assert api_client.get(f"/sessions/{deleted_session_id}").status_code == 404
+
+
+def test_delete_unknown_session_returns_not_found(api_client: TestClient) -> None:
+    response = api_client.delete("/sessions/not-a-session")
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "NOT_FOUND"
+    assert "not-a-session" in response.json()["error"]["message"]

@@ -1,8 +1,10 @@
 from dataclasses import dataclass
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -88,6 +90,14 @@ def create_app(services: AppServices | None = None) -> FastAPI:
     )
     app.state.services = services or build_app_services()
     app.include_router(router)
+
+    desktop_ui_dir = Path(__file__).resolve().parents[1] / "ui" / "desktop"
+    if desktop_ui_dir.is_dir():
+        @app.get("/", include_in_schema=False)
+        async def desktop_ui_redirect() -> RedirectResponse:
+            return RedirectResponse(url="/app/")
+
+        app.mount("/app", StaticFiles(directory=desktop_ui_dir, html=True), name="desktop-ui")
 
     @app.exception_handler(BioInsightError)
     async def bioinsight_error_handler(

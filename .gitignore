@@ -18,3 +18,18 @@ logs/
 data/artifacts/*
 !data/artifacts/.gitkeep
 *.egg-info/
+
+# 本地测试与预览产物
+.pytest-tmp/
+.tmp-pytest/
+.pytest-of-*/
+.trae-html-share-packages/
+.screenshots/
+.coverage
+htmlcov/
+coverage.xml
+
+# 编辑器与系统文件
+.DS_Store
+Thumbs.db
+desktop.ini
