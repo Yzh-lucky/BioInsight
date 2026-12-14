@@ -136,7 +136,7 @@ macOS 包必须在 macOS 上构建（PyInstaller 与 electron-builder 都不支�
 | Runner | 产物 |
 | --- | --- |
 | windows-latest | `BioInsight-Setup-<版本>-x64.exe` |
-| macos-14 | `BioInsight-<版本>-arm64.dmg` |
+| macos-latest | `BioInsight-<版本>-arm64.dmg` |
 
 两个平台各自独立发布：Windows 构建完成即创建 Release 并上传 exe，macOS 成功后追加 dmg，
 互不阻塞。macOS runner 排队或失败不会影响 Windows 下载。

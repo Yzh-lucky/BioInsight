@@ -68,8 +68,8 @@ jobs:
           body_path: .github/release-notes.md
 
   macos:
-    name: macOS arm64 dmg
-    runs-on: macos-14
+    name: macOS dmg
+    runs-on: macos-latest
     timeout-minutes: 90
     # macOS runner 排队或失败时不阻塞 Windows 发布
     continue-on-error: true
@@ -105,17 +105,23 @@ jobs:
 
       - name: Build macOS app bundle
         working-directory: desktop
-        run: npx electron-builder --mac dir --arm64 --publish never
+        run: npx electron-builder --mac dir --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
 
       - name: Ad-hoc sign the app
         working-directory: desktop
-        run: codesign --force --deep --sign - "release/mac-arm64/BioInsight.app"
+        run: |
+          APP=$(find release -maxdepth 2 -name "BioInsight.app" -print -quit)
+          if [ -z "$APP" ]; then echo "app bundle not found"; find release -maxdepth 2 -print; exit 1; fi
+          echo "signing $APP"
+          codesign --force --deep --sign - "$APP"
 
       - name: Package macOS dmg
         working-directory: desktop
-        run: npx electron-builder --mac dmg --arm64 --prepackaged "release/mac-arm64/BioInsight.app" --publish never
+        run: |
+          APP=$(find release -maxdepth 2 -name "BioInsight.app" -print -quit)
+          npx electron-builder --mac dmg --prepackaged "$APP" --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
 
