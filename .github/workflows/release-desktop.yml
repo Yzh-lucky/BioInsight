@@ -1,0 +1,128 @@
+name: Release desktop
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  PYTHON_VERSION: "3.12"
+  NODE_VERSION: "22"
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            artifact: windows-x64
+            builder: --win nsis --x64
+            output: desktop/release/BioInsight-Setup-*.exe
+          - name: macos-arm64
+            os: macos-14
+            artifact: macos-arm64
+            builder: --mac dmg --arm64
+            output: desktop/release/BioInsight-*.dmg
+          - name: macos-x64
+            os: macos-13
+            artifact: macos-x64
+            builder: --mac dmg --x64
+            output: desktop/release/BioInsight-*.dmg
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify tag matches desktop version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          node -e "const v=require('./desktop/package.json').version;const t=process.env.GITHUB_REF_NAME.replace(/^v/,'');if(v!==t){console.error('tag '+t+' does not match desktop/package.json '+v);process.exit(1)}"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Build backend sidecar
+        run: python -m PyInstaller packaging/sidecar.spec --noconfirm --clean
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Package desktop app
+        working-directory: desktop
+        run: npx electron-builder ${{ matrix.builder }} --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.output }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Upload release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          body: |
+            ## 下载
+
+            - Windows：`BioInsight-Setup-<版本>-x64.exe`
+            - macOS（Apple Silicon）：`BioInsight-<版本>-arm64.dmg`
+            - macOS（Intel）：`BioInsight-<版本>-x64.dmg`
+
+            ## 安装说明
+
+            安装包未做代码签名（个人项目，跳过了证书费用），系统会给出安全提示：
+
+            - Windows：SmartScreen 提示「未知发布者」，点「更多信息」→「仍要运行」。
+            - macOS：提示「已损坏，无法打开」，在终端执行
+              `xattr -cr /Applications/BioInsight.app` 后再打开；或在
+              「系统设置 → 隐私与安全性」中点击「仍要打开」。
+
+            ## 首次启动
+
+            应用会打开设置页，需要填写：
+
+            - LLM 接口地址、模型名称、模型 API Key（兼容 OpenAI 协议，例如 DeepSeek）
+            - NCBI 联系邮箱（E-utilities 要求），NCBI API Key 可选
+
+            配置只保存在本机用户目录，不会上传。模型调用费用由你自己的 API Key 承担。
+
+            ## 数据位置
+
+            - Windows：`%APPDATA%\BioInsight\`
+            - macOS：`~/Library/Application Support/BioInsight/`
+
+            卸载后该目录仍会保留，需要彻底清理时手动删除。
