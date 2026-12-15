@@ -55,6 +55,27 @@ class ArtifactStore:
             temporary_path.unlink(missing_ok=True)
         return self.read_metadata(target)
 
+    def relative_path(self, path: str | Path) -> str:
+        """Return the artifact-root-relative POSIX path for an absolute path."""
+
+        resolved = Path(path).expanduser().resolve()
+        try:
+            return resolved.relative_to(self.root).as_posix()
+        except ValueError as exc:
+            raise ArtifactPathError(
+                f"artifact path is outside artifact root: {path}"
+            ) from exc
+
+    def delete(self, relative_path: str | Path) -> bool:
+        """Delete one artifact file; missing files are treated as already cleaned."""
+
+        target = self._resolve(relative_path)
+        try:
+            target.unlink()
+        except FileNotFoundError:
+            return False
+        return True
+
     def read_metadata(
         self,
         relative_path: str | Path,

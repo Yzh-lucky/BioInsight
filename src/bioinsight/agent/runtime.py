@@ -53,6 +53,7 @@ class AgentRuntime:
         trace_id_factory: Callable[[], str] = lambda: uuid4().hex,
     ) -> None:
         self.settings = settings
+        self.gateway = gateway
         self.registry = registry
         self.task_repository = task_repository
         self.tool_call_repository = tool_call_repository
@@ -71,6 +72,12 @@ class AgentRuntime:
             retry_backoff_seconds=retry_backoff_seconds,
         )
         self._trace_id_factory = trace_id_factory
+
+    async def aclose(self) -> None:
+        """Release HTTP clients owned by the agent stack."""
+
+        await self.registry.aclose()
+        await self.gateway.aclose()
 
     async def run_turn(
         self,

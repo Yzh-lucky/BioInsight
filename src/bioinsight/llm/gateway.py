@@ -2,6 +2,7 @@ import asyncio
 import json
 import time
 from collections.abc import Awaitable, Callable, Sequence
+from inspect import isawaitable
 from typing import Any
 
 import openai
@@ -37,6 +38,7 @@ class LLMGateway:
         self.usage_repository = usage_repository
         self.retry_backoff_seconds = retry_backoff_seconds
         self._sleep = sleep
+        self._owns_client = client is None
         self.client = client or AsyncOpenAI(
             api_key=settings.llm_api_key.get_secret_value(),
             base_url=settings.llm_base_url,
@@ -169,6 +171,18 @@ class LLMGateway:
             )
 
         raise AssertionError("unreachable retry state")
+
+    async def aclose(self) -> None:
+        """Close the underlying OpenAI client when this gateway created it."""
+
+        if not self._owns_client:
+            return
+        close = getattr(self.client, "close", None)
+        if close is None:
+            return
+        result: Any = close()
+        if isawaitable(result):
+            await result
 
     @staticmethod
     def _extract_content(response: Any) -> str:

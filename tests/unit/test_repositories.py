@@ -46,6 +46,7 @@ def test_development_engine_initializes_sqlite_file() -> None:
             "tasks",
             "tool_calls",
             "llm_usage",
+            "session_artifacts",
         }.issubset(inspect(engine).get_table_names())
         engine.dispose()
 

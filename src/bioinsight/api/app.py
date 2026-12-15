@@ -1,3 +1,5 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -5,7 +7,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from bioinsight.agent.answers import AnswerComposer
@@ -20,6 +22,7 @@ from bioinsight.observability.logging import get_logger
 from bioinsight.storage.artifacts import ArtifactStore
 from bioinsight.storage.db import get_engine, get_session_factory, init_db
 from bioinsight.storage.repositories import (
+    SessionArtifactRepository,
     SessionRepository,
     TaskRepository,
     ToolCallRepository,
@@ -42,8 +45,9 @@ class AppServices:
     task_repository: TaskRepository
     tool_call_repository: ToolCallRepository
     usage_repository: UsageRepository
+    artifact_repository: SessionArtifactRepository
     artifact_store: ArtifactStore
-    database_session: Session | None = None
+    session_factory: sessionmaker[Session]
 
 
 def _build_agent_stack(
@@ -78,12 +82,13 @@ def build_app_services(settings: Settings | None = None) -> AppServices:
     configured = settings or get_settings()
     engine = get_engine(configured.database_url)
     init_db(engine)
-    database_session = get_session_factory(engine)()
+    session_factory = get_session_factory(engine)
     artifact_store = ArtifactStore(configured.artifact_dir)
-    session_repository = SessionRepository(database_session)
-    task_repository = TaskRepository(database_session)
-    tool_call_repository = ToolCallRepository(database_session)
-    usage_repository = UsageRepository(database_session)
+    session_repository = SessionRepository(session_factory)
+    task_repository = TaskRepository(session_factory)
+    tool_call_repository = ToolCallRepository(session_factory)
+    usage_repository = UsageRepository(session_factory)
+    artifact_repository = SessionArtifactRepository(session_factory)
     runtime, answer_composer = _build_agent_stack(
         configured,
         usage_repository=usage_repository,
@@ -100,8 +105,9 @@ def build_app_services(settings: Settings | None = None) -> AppServices:
         task_repository=task_repository,
         tool_call_repository=tool_call_repository,
         usage_repository=usage_repository,
+        artifact_repository=artifact_repository,
         artifact_store=artifact_store,
-        database_session=database_session,
+        session_factory=session_factory,
     )
 
 
@@ -131,11 +137,31 @@ def reload_app_services(services: AppServices) -> AppServices:
     )
 
 
+async def close_app_services(services: AppServices) -> None:
+    """Release HTTP clients held by the configuration-bound agent stack."""
+
+    aclose = getattr(services.runtime, "aclose", None)
+    if aclose is None:
+        return
+    try:
+        await aclose()
+    except Exception:  # noqa: BLE001 - 关闭失败不能影响进程退出或热更新
+        logger.exception("app_services_close_failed")
+
+
 def create_app(services: AppServices | None = None) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            await close_app_services(application.state.services)
+
     app = FastAPI(
         title="BioInsight API",
         version="0.1.0",
         description="Biomedical literature and sequence retrieval Agent API.",
+        lifespan=lifespan,
     )
     app.state.services = services or build_app_services()
     app.include_router(router)
@@ -256,4 +282,10 @@ def _code_for_status(status_code: int) -> str:
     }.get(status_code, ErrorCode.INTERNAL_ERROR.value)
 
 
-__all__ = ["AppServices", "build_app_services", "create_app", "reload_app_services"]
+__all__ = [
+    "AppServices",
+    "build_app_services",
+    "close_app_services",
+    "create_app",
+    "reload_app_services",
+]

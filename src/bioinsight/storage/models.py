@@ -68,6 +68,17 @@ class ToolCallRecord(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
+class SessionArtifactRecord(Base):
+    __tablename__ = "session_artifacts"
+
+    session_id: Mapped[str] = mapped_column(
+        ForeignKey("sessions.session_id", ondelete="CASCADE"), primary_key=True
+    )
+    relative_path: Mapped[str] = mapped_column(String(512), primary_key=True)
+    checksum: Mapped[str] = mapped_column(String(80))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
 class LLMUsageRecord(Base):
     __tablename__ = "llm_usage"
 

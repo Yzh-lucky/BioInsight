@@ -1,4 +1,6 @@
 from dataclasses import dataclass
+from inspect import isawaitable
+from typing import Any
 
 from pydantic import BaseModel
 
@@ -39,3 +41,14 @@ class ToolRegistry:
 
     def names(self) -> tuple[str, ...]:
         return tuple(self._tools)
+
+    async def aclose(self) -> None:
+        """Close tools that hold HTTP clients; tools without aclose are skipped."""
+
+        for registration in self._tools.values():
+            aclose = getattr(registration.tool, "aclose", None)
+            if aclose is None:
+                continue
+            result: Any = aclose()
+            if isawaitable(result):
+                await result

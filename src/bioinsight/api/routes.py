@@ -24,6 +24,7 @@ from bioinsight.api.schemas import (
 from bioinsight.core.errors import BioInsightError, ErrorCode
 from bioinsight.domain.enums import TaskStatus
 from bioinsight.domain.models import TaskState
+from bioinsight.observability.logging import get_logger
 from bioinsight.storage.artifacts import ArtifactPathError
 from bioinsight.storage.models import MessageRecord, SessionRecord, TaskRecord
 
@@ -31,6 +32,7 @@ if TYPE_CHECKING:
     from bioinsight.api.app import AppServices
 
 router = APIRouter()
+logger = get_logger(__name__)
 
 
 def _services(request: Request) -> "AppServices":
@@ -216,6 +218,7 @@ def rename_session(
 @router.delete("/sessions/{session_id}", status_code=204, tags=["sessions"])
 def delete_session(session_id: str, request: Request) -> Response:
     services = _services(request)
+    artifact_paths = services.artifact_repository.list_paths(session_id)
     if not services.session_repository.delete(session_id):
         raise HTTPException(
             status_code=404,
@@ -224,8 +227,43 @@ def delete_session(session_id: str, request: Request) -> Response:
                 "message": f"session not found: {session_id}",
             },
         )
+    _delete_orphan_artifacts(services, artifact_paths)
     return Response(status_code=204)
 
+
+def _register_session_artifacts(
+    services: "AppServices",
+    *,
+    session_id: str,
+    task: TaskState,
+) -> None:
+    """Remember which session owns each artifact file so deletes can clean up."""
+
+    for artifact in task.artifacts:
+        try:
+            relative_path = services.artifact_store.relative_path(artifact.artifact_path)
+            services.artifact_repository.register(
+                session_id=session_id,
+                relative_path=relative_path,
+                checksum=artifact.checksum,
+            )
+        except Exception:  # noqa: BLE001 - 归属记录失败不应打断本轮回答
+            logger.exception(
+                "artifact_registration_failed",
+                extra={"session_id": session_id, "artifact": str(artifact.artifact_path)},
+            )
+
+
+def _delete_orphan_artifacts(services: "AppServices", paths: list[str]) -> None:
+    """Delete files only when no other session still references them."""
+
+    for path in paths:
+        try:
+            if services.artifact_repository.is_referenced(path):
+                continue
+            services.artifact_store.delete(path)
+        except Exception:  # noqa: BLE001 - 文件清理失败不能影响删除结果
+            logger.exception("artifact_cleanup_failed", extra={"artifact": path})
 
 
 @router.post(
@@ -260,18 +298,29 @@ async def create_message(
             ErrorCode.INTERNAL_ERROR,
             f"task state was not persisted: {task_id}",
         )
+    _register_session_artifacts(services, session_id=session_id, task=task)
 
     answer = None
     answer_status = None
     citations = []
     if result.status is not TaskStatus.WAITING_FOR_CLARIFICATION:
-        composed = await services.answer_composer.compose(
-            task_id=task_id,
-            user_request=body.message,
-            evidence=task.evidence,
-            artifacts=task.artifacts,
-            errors=result.errors,
-        )
+        try:
+            composed = await services.answer_composer.compose(
+                task_id=task_id,
+                user_request=body.message,
+                evidence=task.evidence,
+                artifacts=task.artifacts,
+                errors=result.errors,
+            )
+        except BioInsightError as exc:
+            # 回答合成失败时仍落一条消息，保证下次打开历史能看到这一轮发生过什么
+            services.session_repository.add_message(
+                session_id=session_id,
+                role="assistant",
+                content=f"本轮未能生成回答：{exc.message}",
+                task_id=task_id,
+            )
+            raise
         answer = composed.text
         answer_status = composed.status
         citations = composed.citations

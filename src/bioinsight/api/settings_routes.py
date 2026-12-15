@@ -66,7 +66,7 @@ async def update_settings(payload: SettingsUpdate, request: Request) -> Settings
     """Persist the changed fields into `.env` and reload the configuration in place."""
 
     # 延迟导入：api.app 在模块加载时已经 include 了本路由，顶层导入会构成循环
-    from bioinsight.api.app import reload_app_services
+    from bioinsight.api.app import close_app_services, reload_app_services
 
     settings = _settings(request)
     llm = payload.llm or LLMSettingsUpdate()
@@ -97,8 +97,10 @@ async def update_settings(payload: SettingsUpdate, request: Request) -> Settings
     }
     update_env_file(writable_env_file(), updates)
     # 热更新：只重建依赖配置的 gateway / tools / runtime，数据库与会话保持不动
+    previous_services = request.app.state.services
     try:
-        request.app.state.services = reload_app_services(request.app.state.services)
+        request.app.state.services = reload_app_services(previous_services)
+        await close_app_services(previous_services)
     except Exception as exc:  # noqa: BLE001 - 配置文件已写入，需要把真实原因透出给前端
         raise HTTPException(
             status_code=500,

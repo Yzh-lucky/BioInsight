@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from bioinsight.agent.answers import AnswerCitation, ComposedAnswer
@@ -24,6 +24,7 @@ from bioinsight.domain.models import (
 from bioinsight.storage.artifacts import ArtifactStore
 from bioinsight.storage.db import init_db
 from bioinsight.storage.repositories import (
+    SessionArtifactRepository,
     SessionRepository,
     TaskRepository,
     ToolCallRepository,
@@ -162,8 +163,10 @@ class FakeComposer:
         artifacts: Sequence[SequenceArtifact],
         errors: Sequence[RuntimeIssue] = (),
     ) -> ComposedAnswer:
-        del user_request, evidence
+        del evidence
         self.calls += 1
+        if user_request == "compose-fail":
+            raise BioInsightError(ErrorCode.UPSTREAM_UNAVAILABLE, "answer composer is offline")
         if errors:
             return ComposedAnswer(
                 task_id=task_id,
@@ -216,7 +219,6 @@ def api_client(tmp_path: Path) -> Iterator[TestClient]:
     )
     init_db(engine)
     session_factory = sessionmaker(bind=engine, expire_on_commit=False)
-    database_session: Session = session_factory()
     artifact_store = ArtifactStore(tmp_path / "artifacts")
     artifact_store.save_bytes("sequences/NM_000546.6.fasta", b">NM_000546.6\nACGT\n")
 
@@ -237,10 +239,11 @@ def api_client(tmp_path: Path) -> Iterator[TestClient]:
         checksum="sha256:" + "a" * 64,
         retrieved_at=RETRIEVED_AT,
     )
-    session_repository = SessionRepository(database_session)
-    task_repository = TaskRepository(database_session)
-    tool_call_repository = ToolCallRepository(database_session)
-    usage_repository = UsageRepository(database_session)
+    session_repository = SessionRepository(session_factory)
+    task_repository = TaskRepository(session_factory)
+    tool_call_repository = ToolCallRepository(session_factory)
+    usage_repository = UsageRepository(session_factory)
+    artifact_repository = SessionArtifactRepository(session_factory)
     runtime = FakeRuntime(
         session_repository=session_repository,
         task_repository=task_repository,
@@ -265,12 +268,13 @@ def api_client(tmp_path: Path) -> Iterator[TestClient]:
         task_repository=task_repository,
         tool_call_repository=tool_call_repository,
         usage_repository=usage_repository,
+        artifact_repository=artifact_repository,
         artifact_store=artifact_store,
+        session_factory=session_factory,
     )
     app = create_app(services)
     with TestClient(app) as client:
         yield client
-    database_session.close()
     engine.dispose()
 
 
@@ -524,6 +528,64 @@ def test_delete_session_removes_owned_history_and_keeps_other_sessions(
     assert api_client.get(f"/sessions/{kept_session_id}").status_code == 200
     assert api_client.get(f"/tasks/{kept_task_id}").status_code == 200
     assert api_client.get(f"/sessions/{deleted_session_id}").status_code == 404
+
+
+def test_compose_failure_still_persists_assistant_message(
+    api_client: TestClient,
+) -> None:
+    session_id = create_session(api_client)
+
+    response = api_client.post(
+        f"/sessions/{session_id}/messages",
+        json={"message": "compose-fail"},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "UPSTREAM_UNAVAILABLE"
+
+    detail = api_client.get(f"/sessions/{session_id}").json()
+    assert [message["role"] for message in detail["messages"]] == ["user", "assistant"]
+    assert "answer composer is offline" in detail["messages"][1]["content"]
+
+
+def test_delete_session_removes_unreferenced_artifact_files(
+    api_client: TestClient,
+) -> None:
+    session_id = create_session(api_client)
+    send_message(api_client, session_id)
+
+    artifact_path = (
+        api_client.app.state.services.artifact_store.root
+        / "sequences"
+        / "NM_000546.6.fasta"
+    )
+    assert artifact_path.exists()
+
+    response = api_client.delete(f"/sessions/{session_id}")
+
+    assert response.status_code == 204
+    assert not artifact_path.exists()
+
+
+def test_delete_session_keeps_artifacts_referenced_by_other_sessions(
+    api_client: TestClient,
+) -> None:
+    first_session_id = create_session(api_client)
+    send_message(api_client, first_session_id, "第一个会话")
+    second_session_id = create_session(api_client)
+    send_message(api_client, second_session_id, "第二个会话")
+
+    artifact_path = (
+        api_client.app.state.services.artifact_store.root
+        / "sequences"
+        / "NM_000546.6.fasta"
+    )
+
+    assert api_client.delete(f"/sessions/{first_session_id}").status_code == 204
+    assert artifact_path.exists()
+
+    assert api_client.delete(f"/sessions/{second_session_id}").status_code == 204
+    assert not artifact_path.exists()
 
 
 def test_delete_unknown_session_returns_not_found(api_client: TestClient) -> None:
