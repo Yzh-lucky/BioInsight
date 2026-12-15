@@ -1,4 +1,4 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title>BioInsight 桌面工作台</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="styles.css?v=20261214r30">
+  <link rel="stylesheet" href="styles.css?v=20261215r51">
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -40,7 +40,6 @@
   </svg>
 
   <div class="app-window" id="appWindow" role="application" aria-label="BioInsight 桌面工作台">
-    <canvas class="neural-bg" aria-hidden="true"></canvas>
     <div class="glow-border" aria-hidden="true"></div>
     <header class="titlebar">
       <div class="titlebar-main">
@@ -88,7 +87,7 @@
         <div class="pane-heading">
           <h1>工作区</h1>
           <div class="pane-heading-actions">
-            <button class="icon-button tooltip" id="scopeInfoButton" type="button" data-tooltip="当前检索范围" aria-label="当前检索范围">
+            <button class="icon-button tooltip" id="settingsButton" type="button" data-tooltip="设置" data-i18n-tooltip="settings.title" aria-label="设置">
               <svg class="icon"><use href="#i-settings"></use></svg>
             </button>
             <button class="icon-button tooltip collapse-left" id="collapseLeft" type="button" data-tooltip="收起会话栏" aria-label="收起会话栏">
@@ -153,23 +152,10 @@
           <p class="rail-preview-summary" id="railPreviewSummary"></p>
           <svg class="rail-preview-bookmark" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 4.5h11a1 1 0 0 1 1 1v14.4l-6.5-4.3-6.5 4.3V5.5a1 1 0 0 1 1-1z"/></svg>
         </div>
-        <header class="task-header glass-grain">
-          <div class="task-heading">
-            <h2 class="task-title" id="taskTitle">新的研究问题</h2>
-            <div class="task-badges" id="taskBadges">
-              <span class="badge info">等待提问</span>
-            </div>
-          </div>
-          <div class="toolbar-actions">
-            <button class="toolbar-button" id="copyTaskButton" type="button" disabled>
-              <svg class="icon"><use href="#i-copy"></use></svg>复制任务 ID
-            </button>
-          </div>
-        </header>
-
         <div class="conversation-scroll" id="conversationScroll" tabindex="0" aria-live="polite">
           <div class="message-list" id="messageList"></div>
         </div>
+        <div class="conversation-fade" aria-hidden="true"></div>
 
         <button class="scroll-bottom-button" id="scrollBottomButton" type="button" aria-label="滚动到最新消息">
           <svg class="icon" aria-hidden="true"><use href="#i-arrow-down"></use></svg>
@@ -178,13 +164,13 @@
         <footer class="composer" id="composer">
           <div class="composer-box">
             <textarea id="promptInput" rows="1" aria-label="研究问题" placeholder="输入研究问题，例如：查询 TP53 最新文献并获取 cDNA 序列"></textarea>
-            <button class="send-button" id="sendButton" type="button" aria-label="发送问题" disabled><svg class="icon"><use href="#i-send"></use></svg></button>
-          </div>
-          <div class="composer-actions">
-            <div class="attachment-tags" id="contextTags">
-              <span class="attachment-tag"><svg class="icon"><use href="#i-book"></use></svg>等待创建会话</span>
+            <div class="composer-actions">
+              <div class="attachment-tags" id="contextTags">
+                <span class="attachment-tag"><svg class="icon"><use href="#i-book"></use></svg>等待创建会话</span>
+              </div>
+              <span class="composer-hint" id="composerHint">Enter 发送 · Shift+Enter 换行</span>
             </div>
-            <span class="composer-hint" id="composerHint">Enter 发送 · Shift+Enter 换行</span>
+            <button class="send-button" id="sendButton" type="button" aria-label="发送问题" disabled><svg class="icon"><use href="#i-send"></use></svg></button>
           </div>
         </footer>
       </main>      <div class="splitter" tabindex="0" role="separator" aria-label="调整证据栏宽度" data-resize="right"></div>
@@ -238,9 +224,86 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <noscript>BioInsight 桌面界面需要启用 JavaScript 才能连接检索 API。</noscript>
-  <script src="neural-bg.js?v=20261208"></script>
+
+  <section class="settings-page" id="settingsPage" role="region" aria-labelledby="settingsTitle" tabindex="-1" hidden>
+    <nav class="settings-nav" aria-label="设置分类">
+      <button class="settings-back" id="settingsBack" type="button" data-i18n="settings.back">← 返回应用</button>
+      <div class="settings-nav-group">
+        <button class="settings-nav-item is-active" type="button" data-tab="model" data-i18n="settings.tab.model">模型 API</button>
+        <button class="settings-nav-item" type="button" data-tab="search" data-i18n="settings.tab.search">检索</button>
+        <button class="settings-nav-item" type="button" data-tab="language" data-i18n="settings.tab.language">界面语言</button>
+      </div>
+    </nav>
+
+    <div class="settings-main">
+      <header class="settings-page-head">
+        <h2 id="settingsTitle" data-i18n="settings.title">设置</h2>
+        <p class="settings-subtitle" data-i18n="settings.subtitle">保存后立即生效，配置同步写入本地文件</p>
+      </header>
+
+      <div class="settings-body">
+        <section class="settings-panel is-active" data-panel="model">
+          <h3 class="settings-group-title" data-i18n="settings.group.model">模型服务</h3>
+          <div class="settings-group">
+            <label class="settings-field">
+              <span class="settings-label" data-i18n="settings.field.baseUrl">模型地址</span>
+              <input class="settings-input" id="settingsBaseUrl" type="url" spellcheck="false" autocomplete="off" placeholder="https://api.deepseek.com">
+            </label>
+            <label class="settings-field">
+              <span class="settings-label" data-i18n="settings.field.model">模型名称</span>
+              <input class="settings-input" id="settingsModel" type="text" spellcheck="false" autocomplete="off" placeholder="deepseek-chat">
+            </label>
+            <label class="settings-field">
+              <span class="settings-label" data-i18n="settings.field.apiKey">API Key</span>
+              <input class="settings-input" id="settingsApiKey" type="password" spellcheck="false" autocomplete="off" data-i18n-placeholder="settings.placeholder.apiKey">
+            </label>
+          </div>
+          <p class="settings-note" id="settingsKeyHint"></p>
+        </section>
+
+        <section class="settings-panel" data-panel="search" hidden>
+          <h3 class="settings-group-title" data-i18n="settings.group.search">NCBI 检索</h3>
+          <div class="settings-group">
+            <label class="settings-field">
+              <span class="settings-label" data-i18n="settings.field.ncbiEmail">NCBI 邮箱</span>
+              <input class="settings-input" id="settingsNcbiEmail" type="email" spellcheck="false" autocomplete="off" placeholder="you@example.com">
+            </label>
+            <label class="settings-field">
+              <span class="settings-label" data-i18n="settings.field.ncbiKey">NCBI API Key（可选）</span>
+              <input class="settings-input" id="settingsNcbiKey" type="password" spellcheck="false" autocomplete="off" data-i18n-placeholder="settings.placeholder.ncbiKey">
+            </label>
+          </div>
+          <p class="settings-note" data-i18n="settings.note.ncbi">NCBI 邮箱用于声明调用来源；附带 API Key 可提高 E-utilities 速率上限。</p>
+        </section>
+
+        <section class="settings-panel" data-panel="language" hidden>
+          <h3 class="settings-group-title" data-i18n="settings.group.language">界面语言</h3>
+          <div class="settings-group">
+            <label class="settings-field">
+              <span class="settings-label" data-i18n="settings.field.uiLanguage">界面语言</span>
+              <select class="settings-input" id="settingsLocale">
+                <option value="zh-CN">简体中文</option>
+                <option value="en-US">English</option>
+              </select>
+            </label>
+          </div>
+          <p class="settings-note" data-i18n="settings.note.language">语言只影响界面文案，回答语言将在后续版本单独提供。</p>
+        </section>
+      </div>
+
+      <footer class="settings-foot">
+        <p class="settings-status" id="settingsStatus" role="status" data-i18n="settings.status.ready">修改后保存，立即生效。</p>
+        <div class="settings-actions">
+          <button class="settings-skip" id="settingsSkipVerify" type="button" data-i18n="settings.skipVerify" hidden>跳过校验并保存</button>
+          <button class="settings-save" id="settingsSave" type="button" data-i18n="settings.save">保存</button>
+        </div>
+      </footer>
+    </div>
+  </section>
+
   <script src="glow-border.js?v=20261208"></script>
   <script src="ripple-button.js?v=20261208r6"></script>
-  <script src="app.js?v=20261214r30"></script>
+  <script src="i18n.js?v=20261215r51"></script>
+  <script src="app.js?v=20261215r51"></script>
 </body>
 </html>

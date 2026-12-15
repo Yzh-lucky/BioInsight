@@ -219,7 +219,7 @@ BioInsight 是一个基于 PubMed 文献与 NCBI RefSeq 序列的生物医学检
 
 - 窗口标题栏（品牌 + 应用菜单 + 窗口控制占位）；
 - 左侧工作区；
-- 中央研究记录（任务头 + 消息区 + 输入区）；
+- 中央研究记录（消息区 + 输入区）；
 - 右侧证据检查器。
 
 应用菜单已合并进标题栏，不再有独立菜单栏；底部状态栏已移除，工作区直达窗口底边。
@@ -235,7 +235,7 @@ BioInsight 是一个基于 PubMed 文献与 NCBI RefSeq 序列的生物医学检
 - 应用菜单：点击开合、展开时悬停相邻菜单直接切换、Esc 或点击外部关闭；
 - 新建会话按钮位于左栏顶部，横向铺满；
 - 输入框固定单行高度，超长内容在框内滚动；
-- 复制任务 ID / 会话 ID；
+- 左栏会话三点菜单：复制任务 ID（无 task 时置灰）/ 删除会话；
 - 快捷键：
   - `Ctrl / Cmd + N`：新建会话
   - `Ctrl / Cmd + L`：聚焦输入框
@@ -252,7 +252,7 @@ BioInsight 是一个基于 PubMed 文献与 NCBI RefSeq 序列的生物医学检
 - 右侧栏默认 320 px，可拖拽 260–430 px；
 - 中央区最小内容宽度 560 px；
 - 左右栏折叠后各保留 44 px 恢复条；
-- 中央任务头约 76 px；
+- 中央区无独立任务头，标题与状态分别落在左栏会话条目、消息卡状态行与右栏概览；
 - 输入框固定 32 px 单行，输入区整体约 60–70 px；
 - 左右面板分隔条 4 px；
 - 窗口宽度 ≤ 1180 px 时外边距 12 px，列宽压缩为 208 / 1fr / 268。
@@ -874,8 +874,187 @@ UI 修改后至少检查：
 - 视觉对齐：`.evidence-item` 网格列 22 → 24 px（与 24 px `.evidence-key` 对齐）；`.record-row` 列 22 → 24 px、`.record-index` 20 → 24 px，分割线改为 `background-position: 36px 100%` 从文字轴起笔；胶囊按钮 `padding-bottom: 1px`；`.pane-heading` 与 `.inspector-title` 标题 13/14 → 15 px；`.menu-groups`、`.record-topline` 间距归一到 8 px。
 - 无障碍：`@media (prefers-reduced-transparency: reduce)` 与 `[data-reduce-transparency="true"]` 双通道回落 `#12181A` 实色并去噪点；「视图」菜单新增「降低透明度」开关（`role="menuitemcheckbox"`，本地记忆，未设置时显示「跟随系统」）；`prefers-reduced-motion` 扩展覆盖 GlowBorder、涟漪与卡片右移。
 - 验证：Chrome CDP 实测 1440×900——`fontFamily` 为 Noto Sans SC、`fontVariantNumeric` 为 `tabular-nums`、窗口高 860 px、右侧栏 `blur(16px) saturate(1.3)`、任务头 `blur(18px)`、菜单 `blur(20px)`、预览卡 `blur(24px)`、噪点层 `opacity 0.04`、按钮棱 `mask-composite: exclude` 且 `padding-bottom: 1px`；悬停按钮 `--mx/--my` 正确写入且追光生效；开关切换后 `[data-reduce-transparency]` 为 true、右栏背景 `rgb(18, 24, 26)`、`backdrop-filter: none`、噪点 0；`horizontalOverflow` 为 0，控制台 0 报错；`ruff check` 与 `pytest -q` 全绿（156 passed）。
-- 修复：`.glass-grain` 只保留 `isolation: isolate`，不再声明 `position`。早先给它加 `position: relative` 会以同权重、靠后的顺序覆盖 `.menu-popover`（fixed）与 `.rail-preview`（fixed）的定位，导致菜单弹层退回文档流：展开「视图」时 `.menu-groups` 宽度由 172 px 撑到 366 px，「帮助」从 x=270 跳到 x=464，菜单项左右乱跳。现仅为本身无定位的 `.task-header`、`.right-pane`、`.delete-confirm-card` 补 `position: relative`；实测弹层 `position: fixed`、菜单组宽度与三项 x 坐标展开前后不变、会话三点菜单仍为 `absolute`、噪点层 opacity 0.04 正常渲染。
+- 修复：`.glass-grain` 只保留 `isolation: isolate`，不再声明 `position`。早先给它加 `position: relative` 会以同权重、靠后的顺序覆盖 `.menu-popover`（fixed）与 `.rail-preview`（fixed）的定位，导致菜单弹层退回文档流：展开「视图」时 `.menu-groups` 宽度由 172 px 撑到 366 px，「帮助」从 x=270 跳到 x=464，菜单项左右乱跳。现仅为本身无定位的 `.task-header`、`.right-pane`、`.delete-confirm-card` 补 `position: relative`；实测弹层 `position: fixed`、菜单组宽度与三项 x 坐标展开前后不变、会话三点菜单此时仍为 `absolute`（见 10.9 改为 body 层 fixed）、噪点层 opacity 0.04 正常渲染。
 - 未改动：`?v=` 资源版本参数由外部流程维护；后端契约、Streamlit 页面、会话列表信息量、刻度轨逻辑均未触碰。
+
+### 10.9 会话删除菜单脱离滚动容器裁切（2026-12-14）
+
+- 根因：`.history-menu-popover` 是 `.history-more` 的行内绝对定位子元素，而 `.session-history`（`overflow-y: auto`）、`.left-content`（`overflow-y: auto`）、`.left-pane`（`overflow: hidden`）三层都会裁切它。只有一个会话时，列表高度等于行高，`spaceBelow` 与 `spaceAbove` 都约等于列表内边距，旧的 `popover-up` 判断（下不足且上更大才翻转）两边都不成立，浮层只能向下展开并被裁掉，删除按钮覆盖在原会话行下方，点不到。
+- 方案：浮层不再依赖列表内的空间，改为挂到 `document.body` 下的 `.history-menu-layer`（`position: fixed; inset: 0; z-index: 60; pointer-events: none`），用触发按钮 `getBoundingClientRect()` 计算视口坐标：默认在按钮下方 4 px，下方放不下翻到上方，最后左右上下都夹紧到 8 px 安全边距内；`.history-menu-portaled` 负责覆盖原有的 `absolute / right / bottom` 定位并恢复 `pointer-events: auto`。
+- 相关改动：`closeHistoryMenus()` 同步 `detachHistoryMenu()`，关闭时把节点放回 `.history-more` 并清空内联样式；`renderSessionHistory()` 重绘前先 detach，避免留下孤儿浮层；删除按钮改为 `document` 级事件委托（浮层已不在列表里）；`document` 捕获阶段监听 `scroll`、`window` 监听 `resize` 时收起菜单，避免固定坐标和会话项错位；移除 `.popover-up` 规则。
+- 验证：Chrome CDP 1440×900 实测——单会话时浮层父节点为 `history-menu-layer`、矩形完整落在视口内、`elementFromPoint` 命中 `history-delete`（未被覆盖）、点击后删除确认弹窗正常弹出且浮层清空；视口压到 350 px 高时浮层自动翻到按钮上方（`popover.bottom 302 < anchor.top 306`）仍在视口内；`node --check` 通过。
+
+### 10.10 玻璃质感与层级 P0 收口（2026-12-14）
+
+- 问题：面板透明度漂到 0.84–0.92，玻璃背后又是一块近黑画布，`backdrop-filter` 模糊的是一层纯色，所以只有“半透明黑块”没有玻璃。诊断数据：改前中央空白区亮度标准差约 0.6–1.0。
+- 背景光场：`.app-window` 底层改为 145° 单向柔光 + 两团径向光斑（`rgba(55,174,146,.16)` @16% 4%、`rgba(79,211,255,.11)` @86% 96%）+ 原 4% 颗粒；`neural-bg.js` 默认参数 `chroma 0.40 → 0.62`、`saturation 0.45 → 0.50`，hue 188 不变（该画布已于 10.14 整体移除，仅保留静态光场）。
+- 面板梯度：标题栏 0.92 → 渐变 0.56/0.52/0.50 + `blur(24px) saturate(140%)`；左栏 0.90 → 0.48 + `blur(30px) saturate(140%)`；中栏 0.84 → 0.58 + `blur(20px) saturate(135%)`；右栏 0.62 → 0.50 + `blur(26px) saturate(145%)`。同视线内仍是面板 1 层 + 任务头 1 层，未超过 2 层限制。
+- 厚度与浮起：窗口阴影改为 `0 0 0 1px rgba(255,255,255,.06)` + 近距 `0 2px 8px` + 远距 `0 40px 100px`；面板补 `inset 0 1px 0 rgba(255,255,255,.10~.12)` 顶部内高光与侧栏左侧亮线。
+- 分隔线：`.splitter` 背景改透明，`::before` 画 1 px 受光亮线 + 1 px 暗线，悬停时亮线换 `rgba(79,211,178,.42)`；删除已无引用的 `--splitter-active` 令牌。
+- 回退：`@supports not (backdrop-filter)` 与 `prefers-reduced-transparency` / `[data-reduce-transparency]` 三处同步补上标题栏、左栏、中栏，回退到 `--window` / `--surface-subtle` / `--glass-solid` 实色，噪点归零。
+- 验证（Chrome CDP 1440×900）：计算样式实测标题栏、左栏、中栏、右栏分别为 0.56/0.48/0.58/0.50，blur 24/30/20/26；中央空白区亮度标准差由 0.6–1.0 提升到 1.1–3.4；`horizontalOverflow` 0；降低透明度开关下三个面板均回落 `rgb(18,24,26)` 且 `backdrop-filter: none`；会话三点菜单仍挂 body 层、`elementFromPoint` 命中删除按钮，无回归。
+
+### 10.11 玻璃层级 P1：卡片去实色与浮层材质（2026-12-14）
+
+- 卡片：`.welcome-copy` `#161c1f` → `rgba(22,28,31,.38)`、`.welcome-prompts` → `rgba(16,21,24,.42)`、`.assistant-report` → `rgba(22,28,31,.42)`、`.trace-block` → `rgba(22,28,31,.3)`、`.evidence-item` → `rgba(22,28,31,.34)`、`.composer-box` → `rgba(22,28,31,.55)`；全部补 `inset 0 1px 0 rgba(255,255,255,.07~.10)` 顶部内高光，不加 `backdrop-filter`。
+- 行级：`.welcome-prompt` 由 `--surface-translucent` 改 `rgba(255,255,255,.03)`，hover 改白 7% 叠加，避免 0.72 实色压在 0.42 卡片上形成“贴纸条”。
+- 输入区：`.composer` 容器 `--surface-soft` → `rgba(15,20,22,.5)`；`:focus-within` 阴影改为外焦点环 + 内高光并存。
+- 浮层：`--glass-ink` 0.72 → 0.66、`--glass-ink-strong` 0.78 → 0.70；菜单、会话菜单、刻度预览统一 `blur(28px) saturate(150%)`，内高光 0.06 → 0.14；`--shadow-popover` 换双层 `0 2px 6px rgba(0,0,0,.35)` + `0 24px 56px rgba(0,0,0,.55)`。
+- 任务头：渐变 0.78/0.66 → 0.66/0.58，`blur(18px)` → `blur(22px)`，补 `inset 0 -1px 0 rgba(0,0,0,.22)` 下暗边。
+- 验证（Chrome CDP 1440×900）：六类卡片与输入框计算样式命中上述 alpha；菜单浮层 `rgba(18,23,25,.7)` + `blur(28px) saturate(1.5)` + 双阴影；`horizontalOverflow` 0；无 JS 报错。降低透明度回退沿用 10.10 的实色规则，卡片本身不参与模糊所以回退只影响面板与浮层。
+
+### 10.12 玻璃层级 P2：交互态与噪点收口（2026-12-14）
+
+- 大卡片 hover 提亮：`.welcome-copy` 0.38 → `rgba(34,42,46,.46)`，`.welcome-prompts` → `rgba(30,38,42,.48)`，补 `background-color` 200ms 过渡；回答卡与证据/会话等密集列表不加 hover 提亮，避免阅读时持续发亮。
+- 修复 hover 丢高光：原 hover 的 `box-shadow` 会整体覆盖卡片顶部内高光，现统一改为 `0 20px 25px -5px` + `0 8px 10px -6px` + `inset 0 1px 0 rgba(255,255,255,.12)` 三层并存。
+- 输入框：`:focus-within` 增加 `inset 0 0 0 1px rgba(255,255,255,.14)`，与外层 2px 焦点环形成“玻璃开口”的双层边界。
+- 噪点：浮层（菜单、会话菜单、刻度预览、删除确认卡）`::after` 由 0.04 降到 0.025；右侧面板与任务头保持 0.04，继续压制大半径光斑的色带。
+- 明确不做：Electron `backgroundMaterial: acrylic` / macOS `vibrancy`。需要透明窗口、重做窗口阴影与最大化行为，并影响截图录屏，收益与风险不匹配。
+- 验证（Chrome CDP 1440×900）：hover 后 `.welcome-copy` 背景为 `rgba(34,42,46,.46)`、边框 `rgba(255,255,255,.2)`、阴影含内高光；输入框聚焦阴影含 `inset 1px` 白线；`::after` 噪点浮层 0.025、面板与任务头 0.04；无 JS 报错。
+
+### 10.13 修复顶部菜单错位：backdrop-filter 会创建 fixed 包含块（2026-12-14）
+
+- 现象：点「会话 / 视图 / 帮助」后，下拉菜单整体右移约 250 px、下移约 40 px，正好等于左栏宽度和标题栏高度。
+- 根因：10.10 把 `backdrop-filter` 直接加在 `.titlebar` 与 `.center-pane` 上。按 CSS Filter Effects 规范，该属性会让元素成为 `position: fixed` 后代的包含块，`positionMenuPopover()` 用视口坐标写的 `left/top` 因此被解释为相对面板的坐标。中栏同理会带偏 `.rail-preview`（fixed + 视口坐标）。
+- 修复：模糊下沉到伪元素——`.titlebar::before` / `.center-pane::before` 绝对定位铺满、`z-index: -1`、承载 `backdrop-filter`，容器只保留 `isolation: isolate` 与半透明底色。容器本身不再产生包含块，fixed 浮层恢复视口定位，玻璃观感不变。
+- 回退：`prefers-reduced-transparency` 与 `[data-reduce-transparency]` 两处补充关闭 `.titlebar::before` / `.center-pane::before` 的 `backdrop-filter`；`@supports not (backdrop-filter)` 无需改动，伪元素同样不受支持。
+- 验证（Chrome CDP 1440×900）：菜单 `left 150` 与按钮 `left 150` 对齐、`top 63 = bottom 55 + 8`；`.titlebar` / `.center-pane` 的元素级 `backdrop-filter` 为 `none`，`::before` 分别为 `blur(24px) saturate(1.4)` / `blur(20px) saturate(1.35)`；`.scroll-bottom-button` 为 absolute 不受影响。
+
+### 10.14 移除神经背景画布，改纯静态光场（2026-12-14）
+
+- 改动：删除 `<canvas class="neural-bg">`、`neural-bg.js` 及其引用与 `.neural-bg` 样式；`<canvas>` 的 `z-index: 0` 层不再存在，窗口底层只剩 `.app-window` 的静态渐变光场 + 4% 颗粒。
+- 影响：不再有每帧 `requestAnimationFrame` 重绘与 Canvas 合成，空闲态 CPU/GPU 占用下降；玻璃质感依赖的亮度差仍由 145° 柔光与两团径向光斑提供，面板透明度、模糊与噪点参数保持不变，观感为“静止的玻璃”而非“流动的电光”。
+- 回退与替代：`prefers-reduced-motion` 中原有的画布暂停逻辑随之失效（已无画布）；`docs/06` 的「动态神经背景」段落同步改为「静态光场」，参数说明（hue/saturation/chroma）一并删除。
+- 验证：页面无 `.neural-bg` 节点、控制台无 `NeuralBg is not defined` 类报错；`.app-window` 的 `background-image` 仍含三层渐变 + 颗粒；菜单、会话菜单、刻度预览的定位与模糊无回归。
+
+### 10.15 输入框改为参考图式一体玻璃框（2026-12-14）
+
+- 结构：`.composer-actions` 从框外移入 `.composer-box` 内，改为两行网格——输入行 `grid-column: 1 / -1`，第二行左为上下文标签与快捷键提示、右为发送键；发送键从右上角移到工具行右端。
+- 材质：容器 `border-radius: 14px`、`background: rgba(9,12,14,.78)`（比面板更深，而非更亮）、`backdrop-filter: blur(20px) saturate(140%)`、`border: 1px rgba(255,255,255,.14)`、`box-shadow` 近距 `0 2px 8px` + 远距 `0 18px 48px` + 顶部内高光 0.14 + 底部内暗边 0.3；宽度 `min(860px, 100%)` 居中。
+- 底栏：`.composer` 去掉 `border-top` 实线，背景改 `linear-gradient(180deg, transparent, rgba(7,9,10,.55) 60%)`，让输入框从“底栏的一部分”变成浮层。
+- 发送键：32 px 方形青绿 → 30 px 圆形；静默态 `rgba(255,255,255,.05)` + 16% 白边，可用态 `#f2f6f4` 白底深色箭头，hover 纯白；白色实心态下隐藏表镜亮棱（`::before`）与指针追光，避免边缘发灰。
+- 聚焦：由 2 px 青色描边改为白色 26% 边框 + 3 px `rgba(79,211,178,.1)` 淡青光晕，保持可辨认的键盘焦点。
+- 验证（Chrome CDP 1440×900）：容器 792×88、圆角 14 px、底色与 blur 命中；工具行确在框内、发送键与工具行同轴、位于输入行下方；输入文字后 `.is-ready` 生效，实测 `rgb(242,246,244)` 底 + `rgb(10,13,15)` 图标；聚焦边框 `rgba(255,255,255,.26)` 且含 3 px 青光晕；`horizontalOverflow` 0。
+
+### 10.16 输入框随内容自适应高度，上限 8 行（2026-12-14）
+
+- 需求：输入框由固定单行改为按内容行数增高，最多显示 8 行；超出后隐藏较早内容，支持鼠标滚轮回看。
+- 实现：`.composer textarea` 去掉 `height: 32px` / `line-height: 32px`，改为 `min-height: 36px`、`max-height: 194px`（8 × 22 px 行高 + 上下 7 px 内边距）、`line-height: 22px`、`overflow-y: hidden`。`app.js` 新增 `syncComposerHeight()`：先把高度置 `auto` 读出 `scrollHeight`，再夹到 `max-height`；内容超出时把 `overflow-y` 切成 `auto`，否则保持 `hidden`。`syncSendButtonState()` 与 `syncComposerScroll()` 都会调用它，覆盖键入、草稿切换、快捷问题填充、发送后清空四条路径。
+- 滚动：`syncComposerScroll()` 在重算高度后把 `scrollTop` 钉到 `scrollHeight`，新输入的行始终可见；超限后用户可用滚轮上翻（`overscroll-behavior: contain` 防止滚动穿透到消息列表）。
+- 验证（Chrome CDP 1440×900）：1 行高 36 px、4 行 102 px、12 行封顶 194 px 且 `overflow-y: auto`；12 行时 `scrollTop 84 = scrollHeight 278 - clientHeight 194`，滚轮上滚后 `scrollTop` 回到 0，可查看首行；容器整体高度随内容从 92 px 增至 250 px。
+
+### 10.17 移除中栏任务标题栏，复制任务 ID 迁入会话菜单（2026-12-14）
+
+- 需求：删掉中栏顶部整块任务标题栏；把其中的「复制任务 ID」并入左栏历史会话的三点菜单，与「删除」并列；两项使用同一套玻璃按钮外观。
+- 结构调整：`index.html` 删除整个 `<header class="task-header glass-grain">`（标题、状态徽章组、复制按钮）；`.center-pane` 的网格由三行改为 `minmax(0, 1fr) auto`，消息区直接顶到标题栏下方；`.task-header / .task-heading / .task-title` 规则与 `--task-header-bg` 令牌一并删除，`.task-badges` 与 `.badge` 保留（助手消息卡状态行仍在使用）。
+- JS 清理：移除 `els.taskTitle / taskBadges / copyTaskButton` 及其监听；`updateTaskHeader` 改名 `updateTaskSummary`，只维护 `state.taskTitleText / state.sessionStatus` 并调用 `updateSessionUi()`；从涟漪初始化与指针追光选择器中移除 `.toolbar-button`。
+- 数据流：复制项直接取 `/sessions` 返回的 `SessionSummary.latest_task_id`，不额外请求会话详情；`renderSessionHistory()` 在浮层内渲染 `<button data-copy-task-id>`，无 task 时带 `disabled`；`document` 级委托命中后调用 `copyText(id, '任务 ID')` 并 `closeHistoryMenus()`。
+- 菜单样式：此前 `.history-menu-action` 在 HTML/JS 里已使用但 CSS 缺失，按钮呈浏览器默认灰底、2 px 白边、0 圆角。现补 `.history-menu-action`：`height 32px`、`padding 0 10px`、`1px solid var(--border)`、`border-radius 8px`、`background rgba(255,255,255,.04)`、`color var(--text-secondary)`、13 px 左对齐、160 ms 过渡；hover 边框提亮并升到 7% 白底、文字转 `--text`；disabled `opacity .55`。`.history-delete` 只覆盖 `color: var(--danger)` 与 hover 的 `--danger-bg`，容器规格与复制项完全一致。浮层 `min-width 104 → 136px`、`display: grid`、`gap: 4px`（原 4 px padding 形成的内边距保留）。
+- 验证（Chrome CDP 1440×900，headless）：DOM 无 `.task-header`，`.center-pane` 网格为 `608px 116px` 两行，`horizontalOverflow` 0，控制台 0 异常，样式表内无 `task-header / toolbar-button` 残留规则；浮层仍挂在 `.history-menu-layer`（136×78，完整在视口内）；两项 computed style 均为 `32px` 高、`1px rgba(255,255,255,.06)` 边框、`8px` 圆角、`rgba(255,255,255,.04)` 底，复制项文字 `rgb(170,180,177)`、删除项 `rgb(232,121,109)`；点击复制后 toast 为「任务 ID已复制」、菜单自动收起、读回剪贴板内容与 `latest_task_id` 完全一致；点击删除弹出原确认弹窗，取消后正常关闭且会话未受影响；`node --check` 通过。
+- 资源版本：`styles.css` 与 `app.js` 的 `?v=` 升到 `20261214r41`。
+
+### 10.18 中栏对话区改为内缩圆角面板（2026-12-14）
+
+- 需求：把中栏对话区（消息滚动区，不含输入框）由通栏矩形改为圆角四边形。
+- 实现：`.conversation-scroll` 加 `margin: 10px 10px 6px`、`border-radius: 14px`、`1px solid rgba(255,255,255,.1)`、`background: rgba(20,26,29,.42)`、`inset 0 1px 0 rgba(255,255,255,.08)`；不新增 `backdrop-filter`，玻璃感由外层 `.center-pane` 的模糊层透出，同视线仍只有面板一层模糊，符合 ≤2 层限制。
+- 刻度轨对齐：轨道原为 `left: 16px`（相对中栏），面板内缩 10 px 后改为 `left: 26px`，保持与面板左边缘 16 px、与正文 5 px 的原有间距；轨道上下位置仍由 `layoutMessageRail()` 依据 `.conversation-scroll` 的 `getBoundingClientRect()` 计算，面板内缩后自动跟随（实测轨道在面板内上下各 16 px）。
+- 布局影响：`.center-pane` 网格仍为 `minmax(0, 1fr) auto` 两行，面板高度 = 第一行减去上下 margin；回底按钮的 `bottom` 由 `layoutScrollBottomButton()` 按滚动区底边动态计算，无需改 JS；内容宽度改为“栏宽 − 20 px”，`.message-list` 的 860 px 上限与居中不变。
+- 窄屏断点：≤1180 px 的 `.conversation-scroll` 原本把 `padding-left` 压到 16 px，刻度轨（26–58 px）会压在正文首列上；现将该断点左内边距固定回 52 px，正文与轨道保持 5 px 间距，实测 1024 px 宽下 `textLeft 287 / railLeft 250` 不再重叠。
+- 验证（Chrome CDP 1440×900，headless）：中栏 806×724，面板 786×592 @ (282,70)，左右各内缩 10 px，圆角 14 px，输入框顶边 676 与面板底边 662 之间留 14 px；刻度轨 x=298（面板内 16 px）、高 560，正文首块 x=335，与轨道尾部留 5 px；`horizontalOverflow` 0，控制台 0 异常；放大截图复核四角圆角与边框清晰可辨。
+- 资源版本：`styles.css?v=20261214r43`。
+
+### 10.19 对话区顶部滚出内容渐进模糊消失（2026-12-14）
+
+- 需求：滚轮向下滚动时，滚出视口的内容在对话区顶部边缘渐进模糊并淡出，而不是被面板边缘硬切。
+- 结构：`.center-pane` 内新增 `<div class="conversation-fade" aria-hidden="true">`，与 `.conversation-scroll` 同级，绝对定位 `top/left/right: 10px`（对齐内缩面板）、`height: 72px`、`z-index: 4`、`pointer-events: none`，上方圆角 `14px 14px 0 0` 与面板一致。
+- 材质：底色 `rgba(20,26,29,.9)` + `backdrop-filter: blur(8px)`，纵向 `mask-image: linear-gradient(180deg,#000 0%,rgba(0,0,0,.7) 38%,transparent 100%)`。遮罩同时作用于底色与模糊结果，所以越靠近边缘越模糊越不可见，形成渐变消失而不是一刀切。
+- 动态：`syncConversationFade()` 按 `scrollTop > 8px` 给 `.center-pane` 加 `is-scrolled`，渐隐层用 180 ms 透明度过渡显隐；在滚动 rAF 回调、消息渲染后、欢迎态渲染后各调用一次，避免切会话或回到顶部时残留。停在顶部时内容完全清晰。
+- 取舍：只用一层模糊叠加（面板模糊 + 渐隐层模糊 = 2 层，符合同视线 ≤2 层的纪律）；没有用 reduce 方案叠多层不同半径的 backdrop-filter。实测滚动条不会被遮罩截断（Chrome 滚动条绘制在内容之上的独立层），因此不需要横向遮罩，也不引入 `mask-composite`。
+- 无障碍：`prefers-reduced-transparency` 与 `[data-reduce-transparency="true"]` 两处为该层关掉模糊、底色提升到 `rgba(18,24,26,.97)`，仍保留渐隐但不再模糊。
+- 验证（Chrome CDP 1440×900，headless）：渐隐层 786×72 与面板左上角完全对齐，`border-radius 14px 14px 0 0`、`z-index 4`；`scrollTop=0` 时 `is-scrolled=false / opacity 0`，`scrollTop=260/300` 时 `opacity 1`；自动滚到会话底部时同样显示；计算样式 `backdrop-filter: blur(8px)`；降低透明度开关下 `backdrop-filter: none`、底色 `rgba(18,24,26,.97)`；控制台 0 异常，`horizontalOverflow` 0。
+- 资源版本：`styles.css?v=20261214r44` 与 `app.js?v=20261214r44`。
+
+### 10.20 消除三栏边界的割裂感（2026-12-14）
+
+- 现象：左栏／中栏、中栏／右栏两条边界看起来像“三个盒子拼起来”，右侧尤其明显。
+- 根因有三层：① `.splitter::before` 画了 1 px `rgba(255,255,255,.1)` 亮线 + 1 px 暗线，在近黑界面上像金属框；② 三栏玻璃参数不一致——左 `rgba(18,24,27,.48)`/blur 30、中 `rgba(12,15,17,.58)`/blur 20、右 `rgba(13,17,18,.5)`/blur 26，明度与模糊同时跳变；③ 右栏另带 `inset 1px 0 0 rgba(255,255,255,.05)` 左边缘高光，与分隔条白线并排成双线；④ 上一轮的圆角对话卡左右内缩 10 px 加 10% 白边，在缝旁又添了第二条竖线。
+- 方案：新增统一令牌 `--pane-glass: rgba(15,20,23,.52)`，`--window-glass` 与 `--surface-subtle-glass` 直接引用它；三栏背景统一为 `--pane-glass`，模糊统一 `blur(24px) saturate(140%)`；`.splitter::before` 默认 `background: transparent`（4 px 透明区自然透出底层形成暗折痕），仅 hover / `:focus-visible` 时出现 1 px 翡翠线；删除右栏多余的内侧左高光，只保留顶部高光；对话卡四边内缩 10 → 6 px、边框 10% → 5% 白，`.conversation-fade` 同步改 `top/left/right: 6px`，刻度轨 `left: 26 → 22px` 保持 16 px 内距。
+- 回退一致性：`@supports not (backdrop-filter)` 中原先左/右栏用 `--surface-subtle`、中栏用 `--window`，会重新出现明度断层；现统一回落到 `--glass-solid`。
+- 取舍：没有做“三栏浮动圆角卡片”（栏间留缝露背景），因为会牵动折叠恢复条、拖拽热区与 1180 断点；当前方案只改材质与描边，不改变任何布局尺寸。
+- 验证（Chrome CDP 1440×900，headless）：三栏计算样式均为 `rgba(15,20,23,.52)` + `blur(24px) saturate(1.4)`，右栏 `box-shadow` 只剩顶部 10% 内高光；两条 `.splitter::before` 的 `background-image` 为 `none`（4 px 宽）；对话卡 `margin 6px`、边框 `rgba(255,255,255,.05)`、圆角 14 px；刻度轨距中栏左边缘 22 px（面板内 16 px）；`horizontalOverflow` 0，控制台 0 异常。
+- 资源版本：`styles.css?v=20261214r45`。
+
+### 10.21 工作区与对话区彻底合并（2026-12-14）
+
+- 现象：三栏同材质后，左栏与中栏之间仍能看到竖缝，用户认为仍有割裂。
+- 剩余三道痕：① 4 px 分隔条默认透明，透出底层背景形成比两侧更亮/更平的暗槽；② `.left-content` 的原生细滚动条贴在左栏右边缘，与缝并排成两条竖线；③ 对话卡在缝右侧 6 px 处还有一条 5% 白左边框。
+- 方案：`.splitter` 背景改 `var(--pane-glass)` 并补 `blur(24px) saturate(140%)`，4 px 从“暗槽”变成玻璃的一部分；`.left-content` 滚动条默认 `scrollbar-color: transparent transparent`、`::-webkit-scrollbar-thumb` 透明，`:hover` 左栏时才恢复 `--scrollbar`；对话卡 `border-left: 0`、`margin: 6px 6px 6px 4px`、`border-radius: 4px 14px 14px 4px`；`.conversation-fade` 同步 `left: 4px`、圆角 `4px 14px 0 0`；刻度轨 `left: 22 → 20px` 保持面板内 16 px。
+- 未做：没有把左栏与中栏重构成共用一张卡（方案 C），因为会取消对话区自己的圆角面板，回退两轮前的效果。
+- 验证（Chrome CDP 1440×900，headless）：两条 splitter 均为 `rgba(15,20,23,.52)` + `blur(24px) saturate(1.4)`、`::before` 无背景；左栏滚动条 `scrollbar-color` 与 thumb 均为透明；对话卡 `margin 6px 6px 6px 4px`、`border-left 0`、圆角 `4px 14px 14px 4px`；渐隐层 `left 4px`；刻度轨距中栏左边缘 20 px；`horizontalOverflow` 0，控制台 0 异常；放大截图确认交界处无亮线、无暗槽，只剩对话卡极淡的明度过渡。
+- 资源版本：`styles.css?v=20261214r46`。
+
+### 10.22 去掉左右栏顶部的 1px 白条（2026-12-14）
+
+- 现象：标题栏下沿之上，左栏与右栏顶部各有一条 1 px 白线，与对话区上边界不一致。
+- 根因：`.left-pane` 的 `box-shadow: inset 0 1px 0 rgba(255,255,255,.12)` 与 `.right-pane` 的 `inset 0 1px 0 rgba(255,255,255,.1)`，在两栏顶部各画了一条内高光；标题栏自带的 `border-bottom: 1px rgba(255,255,255,.06)` 与之紧邻，叠成一条明显的白条。
+- 方案：左栏只保留窗口左缘的 `inset 1px 0 0 rgba(255,255,255,.05)`，删除顶部内高光；右栏删除整条 `box-shadow`。两栏顶部因此只剩标题栏本身那条 6% 的边界，与对话区上边界一致，避免出现“有的栏有线、有的没有”的不对称。
+- 取舍：没有连带删除中栏的顶部内高光——它是用户指认的参照面；三栏同材质后，这条 1 px 线只在中栏存在，但因为上边界已被对话卡的 6 px 顶部间隙与圆角接管，视觉上读作卡片边缘而不是白条。若后续希望完全无线，删除 `.center-pane` 的 `box-shadow` 即可。
+- 验证（Chrome CDP 1440×900，headless）：`.left-pane` 计算 `box-shadow` 只剩 `inset 1px 0 0 rgba(255,255,255,.05)`，`.right-pane` 为 `none`；整页截图确认左栏、右栏标题区上方不再有白条；`horizontalOverflow` 0，控制台 0 异常。
+- 资源版本：`styles.css?v=20261214r47`。
+
+### 10.23 对话面板与输入框左右对齐（2026-12-14）
+
+- 现象：对话面板与下方输入框左右边缘不齐——面板 `276..1090`（4/6 px 内缩），输入框 `288..1080`（`.composer` 左右 16 px 内边距 + `min(860px,100%)`），两边各差 10–12 px。
+- 方案：两者共用同一套宽度公式。`.conversation-scroll` 改为 `width: min(860px, calc(100% - 32px)); margin: 6px auto;`、四边 14 px 圆角、恢复四边 1 px 白 5% 边（不再单独去掉左边框）；`.conversation-fade` 改为 `left: 50%` + 同宽 + `translateX(-50%)`、圆角 `14px 14px 0 0`；刻度轨不再写死 `left`，在 `layoutMessageRail()` 里按面板矩形计算 `scrollRect.left - paneRect.left + 16`，面板居中后仍保持面板内 16 px 内距。
+- 为什么不用“把输入框加宽到面板宽度”：`.composer-box` 有 860 px 阅读宽度上限，窗口更宽时输入框会先触顶居中，两者又会错位；共用同一个 `min(860px, 100% - 32px)` 才能在任何宽度下都对齐。
+- 验证（Chrome CDP 1440×900，headless）：面板与输入框矩形完全一致 `288..1080 / 792 px`，渐隐层同为 `288..1080`，刻度轨 `left 304`（面板内 16 px）；滚动后渐隐层正常显隐；`horizontalOverflow` 0，控制台 0 异常；`node --check` 通过。
+- 资源版本：`styles.css?v=20261214r48` 与 `app.js?v=20261214r48`。
+
+### 10.24 设置抽屉：模型 API、检索与界面语言（2026-12-15）
+
+- 背景：齿轮按钮 `#scopeInfoButton` 此前只是「当前检索范围」的占位按钮，点击弹一句写死的 toast。本轮改为真正的设置入口，并把设置内容落到 `.env`。
+- 后端（新增，接口不影响既有契约）：
+  - `GET /settings` 返回 `llm.base_url / llm.model / llm.api_key_masked / has_api_key`、`ncbi.email / ncbi.api_key_masked`、`env_file`、`restart_required`；密钥只返回掩码，永不明文回传。
+  - `PUT /settings` 接收 `{llm:{base_url,model,api_key}, ncbi:{email,api_key}, verify}`；`api_key` 为 `null`/空串表示保留原值；`verify=true` 时先用 `httpx` 向 `{base_url}/chat/completions` 发一次 `max_tokens=1` 的请求，401/403、404、超时、其它 4xx/5xx 分别给出可读原因，校验失败不写盘。
+  - 写盘走 `api/settings_store.py`：逐键替换、保留注释与顺序、原子替换（临时文件 + `os.replace`），写入位置由 `config.writable_env_file()` 决定（设置了 `BIOINSIGHT_DATA_DIR` 就写数据目录的 `.env`，否则写工作目录）。进程内的 `Settings` 是启动快照，因此保存后只能重启生效。
+  - 路由单独放在 `api/settings_routes.py`，在 `app.py` 里 `include_router`，不进 `routes.py` 以免该文件继续膨胀。
+- 前端：
+  - `index.html` 新增 `.settings-scrim` 与 `.settings-drawer`（`role="dialog"`，三个 Tab、五组字段、底部状态与保存/跳过按钮），齿轮按钮换成 `#settingsButton`。
+  - `app.js` 新增 `setupSettingsDrawer / openSettingsDrawer / closeSettingsDrawer / activateSettingsTab / loadSettings / saveSettings`，复用已有 `requestJSON` 与 `showToast`；`Esc` 捕获阶段关闭抽屉，避免与菜单、弹窗的按键处理互相干扰。
+  - `i18n.js` 为新增文件：字典 + `data-i18n` 标注 + `localStorage` 记忆 + `<html lang>` 同步，`localechange` 事件用于刷新动态文案（如密钥掩码提示）。
+  - 抽屉与遮罩都从 `top: 52px` 开始，避免盖住无边框窗口的最小化/最大化/关闭按钮。
+- 验证：
+  - 单元测试 `tests/unit/test_settings_store.py`：掩码、保留注释与未涉及键、`None` 不落盘、缺失文件自动创建；`ruff check src tests` 全绿；`pytest` 162 项全过。
+  - 隔离数据目录（`BIOINSIGHT_DATA_DIR=.tmp-settings-test`）起 8010 端口的 uvicorn：`GET /settings` 返回 `sk-••••abcd`；`PUT` 后 `.env` 中注释、`LLM_PROVIDER`、`BIOINSIGHT_ENV`、`LLM_API_KEY` 均保留，仅 `LLM_MODEL`/`NCBI_EMAIL` 变更；非法邮箱返回 400 且不写盘；探活失败（错误 base URL）返回 400 且不写盘。
+  - headless Chrome 1440×900 打开 8010：点击齿轮后抽屉 `950..1430 / 480×848`、`top 52`，字段与掩码提示正确；切到「界面语言」选 English 后标题、Tab、保存按钮、状态文案全部切换且 `html lang=en-US`、`localStorage` 写入；真实保存一次（假 Key）时探活返回 401 并在底部提示，点「跳过校验并保存」后 `.env` 正确写入 `LLM_MODEL=ui-test-model`，控制台 0 异常。
+- 注意：开发服务（8000 端口）仍是旧进程，`/settings` 会 404，重启一次 `uvicorn` 才能看到抽屉里的数据；Electron 桌面端保存后也需重启应用（或后续加 sidecar 重启 IPC）。
+- 资源版本：`styles.css / app.js / i18n.js` 均为 `?v=20261215r49`。
+
+### 10.25 设置形态由右侧抽屉改为独立设置页（2026-12-15）
+
+- 需求变化：用户认为 480 px 抽屉不适合持续增长的设置项，改为参考图那种「新开一页」——左侧竖向导航 + 右侧内容列 + 左上角返回。
+- 改动范围：只换外壳，不动已跑通的逻辑。`GET/PUT /settings`、`loadSettings / saveSettings / i18n`、全部字段 id 保持不变。
+  - `index.html`：`.settings-drawer` + `.settings-scrim` 换成 `.settings-page`（`role="region"`、`tabindex="-1"`），内部为 `.settings-nav`（返回按钮 + 三个 `.settings-nav-item`）与 `.settings-main`（标题 + `.settings-group` 卡片 + 底部状态栏）。
+  - `app.js`：`setup/open/closeSettingsDrawer` 更名为 `...Page`，去掉遮罩逻辑；打开时 `page.focus()`，避免返回按钮出现焦点描边；Tab 选中改 `aria-current="page"`；设置页在初始化时被挂到 `.app-window` 下（`absolute` 才能以窗口为参照铺满工作区，而不依赖 body 居中算法）。
+  - `styles.css`：抽屉/遮罩规则整段删除，换成页面布局；页面底色用实色 `#0c1012`（0.97 半透明会让背后工作台文字透出来）；内容列 `min(720px,100%)`，分组卡片 1 px `--border` + 12 px 圆角 + 白 3% 底。
+  - `i18n.js`：新增 `settings.back`、`settings.group.model/search/language` 三组 key。
+- 交互：`Esc` 与「← 返回应用」关闭；工作台 DOM 不销毁，输入草稿与滚动位置保留；页面从标题栏下方开始，窗口控制按钮不受影响。
+- 验证（隔离数据目录 8010 + headless Chrome 1440×900）：页面矩形 `20,60 / 1400×820`、父节点为 `app-window`；三个导航项点击切换面板 `hidden` 正确；模型页回填 `deepseek-chat` 与掩码提示；点返回后 `page.hidden=true` 且 `.workspace` 仍为 `display:grid`；控制台 0 异常；截图确认无背景透字、无焦点描边。
+- 资源版本：`styles.css / app.js / i18n.js` 均为 `?v=20261215r50`。
+
+### 10.26 设置保存改为热更新，无需重启（2026-12-15）
+
+- 背景：`PUT /settings` 只写 `.env`，进程内的 `Settings` 是启动快照（`get_settings` 带 `lru_cache`），所以此前必须重启才能用上新 Key。
+- 拆分服务构造（`api/app.py`）：
+  - 常驻部分：DB engine、`database_session`、四个 repository、`ArtifactStore`，进程生命周期内复用。
+  - 配置相关部分：`_build_agent_stack()` 统一构造 `LLMGateway` + `ToolRegistry`（PubMed×2、NCBI×2）+ `AgentRuntime` + `AnswerComposer`，这五项全部绑定同一份 `Settings`。
+  - 新增 `reload_app_services(services)`：`get_settings.cache_clear()` → 重新读取 `.env` → 只重建上述配置相关部分，其余字段用 `dataclasses.replace` 原样带过，返回新的 `AppServices`。
+- 路由（`api/settings_routes.py`）：写盘成功后 `request.app.state.services = reload_app_services(...)`，再把新 settings 映射成响应；`restart_required` 字段保留但恒为 `false`，避免破坏接口形状。`reload_app_services` 用函数内延迟导入，因为 `api.app` 在模块加载时已经 include 了本路由，顶层导入会循环。
+- 在途任务：`routes.py` 里是 `await services.runtime.run_turn(...)`，runtime 对象在请求开始时就被捕获，所以换掉 `app.state.services` 后，旧请求继续用旧配置跑完，新请求才走新配置——不需要额外的 generation 标记。`LLMGateway` 不持有长连接（每次调用内建 client），旧 gateway 没有资源需要主动关闭。
+- 失败兜底：重建抛异常时返回 500 并带「配置已写入，但重新加载失败：<原因>」，提示用户检查配置或重启，避免静默半生效。
+- 前端：`i18n.js` 与 `index.html` 里「重启应用后生效」的文案统一改成「保存后立即生效」，`settings.status.saved` 改为「已保存并立即生效。」。
+- 验证（隔离数据目录 8010 + 同一进程）：`GET /settings` 初始返回 `deepseek-chat` → `PUT` 改成 `deepseek-reasoner`（`verify=false`）→ 紧接着 `GET /settings` 返回 `deepseek-reasoner`，`restart_required=false`，且 `GET /sessions` 仍 200（DB 会话未被重建）；`ruff check src tests` 全绿，`pytest` 162 项全过（`build_app_services` 重构后既有集成测试未受影响）。
+- 资源版本：`styles.css / app.js / i18n.js` 均为 `?v=20261215r51`。
 
 ## 11. 一句话交接
 

@@ -26,6 +26,19 @@ def _env_files() -> tuple[Path, ...]:
     return (Path(".env"), data_dir / ".env")
 
 
+def writable_env_file() -> Path:
+    """Return the `.env` file that overrides everything else for this process.
+
+    pydantic-settings reads later entries with higher priority, so the desktop data
+    directory wins when the shell configured one.
+    """
+
+    data_dir = _data_dir()
+    if data_dir is None:
+        return Path(".env").resolve()
+    return (data_dir / ".env").resolve()
+
+
 class Settings(BaseSettings):
     """Runtime configuration loaded from environment variables and `.env`."""
 

@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -12,6 +12,7 @@ from bioinsight.agent.answers import AnswerComposer
 from bioinsight.agent.runtime import AgentRuntime
 from bioinsight.api.routes import router
 from bioinsight.api.schemas import APIErrorDetail, ErrorResponse
+from bioinsight.api.settings_routes import router as settings_router
 from bioinsight.config import Settings, get_settings
 from bioinsight.core.errors import BioInsightError, ErrorCode
 from bioinsight.llm.gateway import LLMGateway
@@ -45,6 +46,34 @@ class AppServices:
     database_session: Session | None = None
 
 
+def _build_agent_stack(
+    settings: Settings,
+    *,
+    usage_repository: UsageRepository,
+    artifact_store: ArtifactStore,
+    task_repository: TaskRepository,
+    tool_call_repository: ToolCallRepository,
+    session_repository: SessionRepository,
+) -> tuple[AgentRuntime, AnswerComposer]:
+    """Build everything that depends on the configuration snapshot."""
+
+    gateway = LLMGateway(settings, usage_repository=usage_repository)
+    registry = ToolRegistry()
+    registry.register(PubMedSearchTool(settings))
+    registry.register(PubMedDetailsTool(settings))
+    registry.register(NCBIGeneTool(settings))
+    registry.register(NCBISequenceTool(settings, artifact_store=artifact_store))
+    runtime = AgentRuntime(
+        settings,
+        gateway=gateway,
+        registry=registry,
+        task_repository=task_repository,
+        tool_call_repository=tool_call_repository,
+        session_repository=session_repository,
+    )
+    return runtime, AnswerComposer(gateway)
+
+
 def build_app_services(settings: Settings | None = None) -> AppServices:
     configured = settings or get_settings()
     engine = get_engine(configured.database_url)
@@ -55,16 +84,10 @@ def build_app_services(settings: Settings | None = None) -> AppServices:
     task_repository = TaskRepository(database_session)
     tool_call_repository = ToolCallRepository(database_session)
     usage_repository = UsageRepository(database_session)
-    gateway = LLMGateway(configured, usage_repository=usage_repository)
-    registry = ToolRegistry()
-    registry.register(PubMedSearchTool(configured))
-    registry.register(PubMedDetailsTool(configured))
-    registry.register(NCBIGeneTool(configured))
-    registry.register(NCBISequenceTool(configured, artifact_store=artifact_store))
-    runtime = AgentRuntime(
+    runtime, answer_composer = _build_agent_stack(
         configured,
-        gateway=gateway,
-        registry=registry,
+        usage_repository=usage_repository,
+        artifact_store=artifact_store,
         task_repository=task_repository,
         tool_call_repository=tool_call_repository,
         session_repository=session_repository,
@@ -72,13 +95,39 @@ def build_app_services(settings: Settings | None = None) -> AppServices:
     return AppServices(
         settings=configured,
         runtime=runtime,
-        answer_composer=AnswerComposer(gateway),
+        answer_composer=answer_composer,
         session_repository=session_repository,
         task_repository=task_repository,
         tool_call_repository=tool_call_repository,
         usage_repository=usage_repository,
         artifact_store=artifact_store,
         database_session=database_session,
+    )
+
+
+def reload_app_services(services: AppServices) -> AppServices:
+    """Rebuild the configuration-bound stack without touching the process state.
+
+    Database engine, repositories, artifact store and the open session are reused;
+    in-flight requests keep the runtime object they already captured and finish on the
+    previous configuration, while everything dispatched after the swap uses the new one.
+    """
+
+    get_settings.cache_clear()
+    settings = get_settings()
+    runtime, answer_composer = _build_agent_stack(
+        settings,
+        usage_repository=services.usage_repository,
+        artifact_store=services.artifact_store,
+        task_repository=services.task_repository,
+        tool_call_repository=services.tool_call_repository,
+        session_repository=services.session_repository,
+    )
+    return replace(
+        services,
+        settings=settings,
+        runtime=runtime,
+        answer_composer=answer_composer,
     )
 
 
@@ -90,6 +139,7 @@ def create_app(services: AppServices | None = None) -> FastAPI:
     )
     app.state.services = services or build_app_services()
     app.include_router(router)
+    app.include_router(settings_router)
 
     desktop_ui_dir = Path(__file__).resolve().parents[1] / "ui" / "desktop"
     if desktop_ui_dir.is_dir():
@@ -206,4 +256,4 @@ def _code_for_status(status_code: int) -> str:
     }.get(status_code, ErrorCode.INTERNAL_ERROR.value)
 
 
-__all__ = ["AppServices", "build_app_services", "create_app"]
+__all__ = ["AppServices", "build_app_services", "create_app", "reload_app_services"]

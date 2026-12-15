@@ -123,3 +123,44 @@ class TaskTraceResponse(APIModel):
     tool_calls: list[ToolCallTrace] = Field(default_factory=list)
     llm_usage: list[LLMUsageTrace] = Field(default_factory=list)
     messages: list[MessageTrace] = Field(default_factory=list)
+
+
+class LLMSettingsView(APIModel):
+    """Model endpoint shown to the settings drawer, never with the raw key."""
+
+    base_url: str
+    model: str
+    api_key_masked: str | None = None
+    has_api_key: bool = False
+
+
+class NCBISettingsView(APIModel):
+    email: str
+    api_key_masked: str | None = None
+    has_api_key: bool = False
+
+
+class SettingsView(APIModel):
+    llm: LLMSettingsView
+    ncbi: NCBISettingsView
+    env_file: str
+    restart_required: bool = False
+
+
+class LLMSettingsUpdate(APIModel):
+    """Missing or empty secret means "keep the stored value"."""
+
+    base_url: str | None = None
+    model: str | None = None
+    api_key: str | None = None
+
+
+class NCBISettingsUpdate(APIModel):
+    email: str | None = None
+    api_key: str | None = None
+
+
+class SettingsUpdate(APIModel):
+    llm: LLMSettingsUpdate | None = None
+    ncbi: NCBISettingsUpdate | None = None
+    verify: bool = True

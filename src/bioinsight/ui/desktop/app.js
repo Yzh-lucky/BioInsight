@@ -1,4 +1,4 @@
-const API_BASE = '';
+﻿const API_BASE = '';
 const state = {
   sessionId: null,
   taskId: null,
@@ -15,6 +15,7 @@ const state = {
   historyRequestId: 0,
   pendingDeleteSessionId: null,
   deleteConfirmReturnFocus: null,
+  historyMenu: null,
   taskTitleText: null,
   drafts: {},
 };
@@ -33,9 +34,6 @@ const els = {
   menuAbout: document.getElementById('menuAbout'),
   sessionTitle: document.getElementById('sessionTitle'),
   sessionMeta: document.getElementById('sessionMeta'),
-  taskTitle: document.getElementById('taskTitle'),
-  taskBadges: document.getElementById('taskBadges'),
-  copyTaskButton: document.getElementById('copyTaskButton'),
   messageList: document.getElementById('messageList'),
   conversationScroll: document.getElementById('conversationScroll'),
   scrollBottomButton: document.getElementById('scrollBottomButton'),
@@ -74,6 +72,12 @@ const els = {
   windowMaximize: document.getElementById('windowMaximize'),
   windowClose: document.getElementById('windowClose'),
 };
+
+// 历史会话列表是可滚动容器，会把行内浮层裁掉，删除菜单改为挂到此处用视口坐标定位
+const historyMenuLayer = document.createElement('div');
+historyMenuLayer.className = 'history-menu-layer';
+historyMenuLayer.hidden = true;
+document.body.appendChild(historyMenuLayer);
 
 class ApiError extends Error {
   constructor(code, message, retryable = false, status = 0) {
@@ -277,7 +281,7 @@ function syncSessionFromHistory(detail) {
   state.trace = null;
   state.taskTitleText = detail.title || '新的研究问题';
   state.sessionStatus = latestTask?.status || null;
-  updateTaskHeader(detail.title || '新的研究问题', state.latestPayload);
+  updateTaskSummary(detail.title || '新的研究问题', state.latestPayload);
   renderMessages();
   renderInspector();
   renderTraceEmpty();
@@ -288,6 +292,7 @@ function syncSessionFromHistory(detail) {
 
 function renderSessionHistory() {
   if (!els.historyList) return;
+  detachHistoryMenu();
   const sessions = Array.isArray(state.sessions) ? state.sessions : [];
   els.historyCount.textContent = String(sessions.length);
   if (state.historyLoading && !sessions.length) {
@@ -326,7 +331,8 @@ function renderSessionHistory() {
             <svg class="icon"><use href="#i-more"></use></svg>
           </summary>
           <div class="history-menu-popover glass-grain">
-            <button class="history-delete" type="button" aria-label="删除会话" data-delete-session-id="${escapeAttribute(session.session_id)}"${disabled}>删除</button>
+            <button class="history-menu-action" type="button" data-copy-task-id="${escapeAttribute(session.latest_task_id || '')}"${session.latest_task_id && !state.historyLoading ? '' : ' disabled'}>复制任务 ID</button>
+            <button class="history-menu-action history-delete" type="button" aria-label="删除会话" data-delete-session-id="${escapeAttribute(session.session_id)}"${disabled}>删除</button>
           </div>
         </details>
       </div>`;
@@ -335,21 +341,41 @@ function renderSessionHistory() {
 
 function closeHistoryMenus() {
   document.querySelectorAll('.history-more[open]').forEach((menu) => menu.removeAttribute('open'));
+  detachHistoryMenu();
 }
 
-function positionHistoryMenu(menu) {
+function detachHistoryMenu() {
+  const active = state.historyMenu;
+  if (!active) return;
+  state.historyMenu = null;
+  const { menu, popover } = active;
+  popover.classList.remove('history-menu-portaled');
+  popover.removeAttribute('style');
+  if (menu.isConnected) menu.appendChild(popover);
+  if (!historyMenuLayer.childElementCount) historyMenuLayer.hidden = true;
+}
+
+function attachHistoryMenu(menu) {
   const popover = menu.querySelector('.history-menu-popover');
-  if (!popover) return;
-  menu.classList.remove('popover-up');
-  const listRect = els.historyList.getBoundingClientRect();
-  const menuRect = menu.getBoundingClientRect();
-  const needed = (popover.offsetHeight || 44) + 8;
-  const spaceBelow = listRect.bottom - menuRect.bottom;
-  const spaceAbove = menuRect.top - listRect.top;
-  // 列表底部空间不足时，删除菜单改为在会话项上方展开，避免被滚动容器裁切
-  if (spaceBelow < needed && spaceAbove > spaceBelow) {
-    menu.classList.add('popover-up');
-  }
+  const summary = menu.querySelector('summary');
+  if (!popover || !summary) return;
+  detachHistoryMenu();
+  historyMenuLayer.hidden = false;
+  historyMenuLayer.appendChild(popover);
+  popover.classList.add('history-menu-portaled');
+  const anchor = summary.getBoundingClientRect();
+  const width = popover.offsetWidth;
+  const height = popover.offsetHeight;
+  const gap = 4;
+  const margin = 8;
+  // 视口内定位：优先向下展开，底部放不下就翻到上方，最后夹紧到可视区域
+  let top = anchor.bottom + gap;
+  if (top + height > window.innerHeight - margin) top = anchor.top - gap - height;
+  top = Math.max(margin, Math.min(top, window.innerHeight - margin - height));
+  const left = Math.min(Math.max(margin, anchor.right - width), window.innerWidth - margin - width);
+  popover.style.top = `${Math.round(top)}px`;
+  popover.style.left = `${Math.round(left)}px`;
+  state.historyMenu = { menu, popover };
 }
 
 function openDeleteConfirm(sessionId) {
@@ -457,7 +483,19 @@ async function openSession(sessionId, { quiet = false } = {}) {
 }
 
 
+// 输入框随内容增高；超过 8 行后固定高度，改为框内滚动
+function syncComposerHeight() {
+  const input = els.promptInput;
+  const maxHeight = parseFloat(getComputedStyle(input).maxHeight) || 0;
+  input.style.height = 'auto';
+  const contentHeight = input.scrollHeight;
+  const clamped = maxHeight ? Math.min(contentHeight, maxHeight) : contentHeight;
+  input.style.height = `${clamped}px`;
+  input.style.overflowY = maxHeight && contentHeight > maxHeight ? 'auto' : 'hidden';
+}
+
 function syncSendButtonState() {
+  syncComposerHeight();
   const ready = !state.busy && Boolean(state.sessionId) && Boolean(els.promptInput.value.trim());
   els.sendButton.disabled = !ready;
   // 空输入/无会话/发送中显示静默态，有内容时才点亮为主色
@@ -486,7 +524,8 @@ function setInspectorTab(tab) {
 }
 
 function syncComposerScroll() {
-  // 输入框高度固定，只露出最后一行；更早的内容向上隐藏，滚动位置钉在底部
+  // 先按内容重算高度，再把滚动位置钉到底部露出最新一行
+  syncComposerHeight();
   els.promptInput.scrollTop = els.promptInput.scrollHeight;
 }
 
@@ -587,7 +626,7 @@ async function init() {
     window.GlowBorder.mount(els.appWindow, { borderRadius: radius });
   }
   if (window.RippleButton) {
-    window.RippleButton.init('.command-button, .send-button, .prompt-shortcut, .toolbar-button, .trace-action, .download-button');
+    window.RippleButton.init('.command-button, .send-button, .prompt-shortcut, .trace-action, .download-button');
   }
   setupGlassSurfaces();
   bindEvents();
@@ -779,6 +818,7 @@ function renderMessages() {
   if (!state.messages.length) {
     renderWelcome();
     syncMessageRail();
+    syncConversationFade();
     return;
   }
   els.messageList.innerHTML = state.messages.map((message, index) => {
@@ -811,6 +851,7 @@ function renderMessages() {
   }).join('');
   requestAnimationFrame(() => {
     els.conversationScroll.scrollTop = els.conversationScroll.scrollHeight;
+    syncConversationFade();
   });
   syncMessageRail();
 }
@@ -896,6 +937,8 @@ function layoutMessageRail() {
   railState.height = height;
   els.messageRail.style.top = `${top}px`;
   els.messageRail.style.height = `${height}px`;
+  // 对话面板居中后，刻度轨改用面板左边缘定位，保持面板内 16px 内距
+  els.messageRail.style.left = `${Math.round(scrollRect.left - paneRect.left + 16)}px`;
   if (railState.previewIndex >= 0) positionRailPreview(railState.previewIndex);
 }
 
@@ -916,6 +959,13 @@ function syncScrollBottomButton() {
   if (!container || !els.scrollBottomButton) return;
   const distance = container.scrollHeight - container.scrollTop - container.clientHeight;
   els.scrollBottomButton.classList.toggle('visible', distance > 24);
+}
+
+/* 顶部渐隐层只在内容真的滚出视口后出现，停在顶部时内容保持完全清晰 */
+function syncConversationFade() {
+  const container = els.conversationScroll;
+  if (!container || !els.centerPane) return;
+  els.centerPane.classList.toggle('is-scrolled', container.scrollTop > 8);
 }
 
 function railSpacing(count) {
@@ -1511,12 +1561,9 @@ function renderTrace() {
   setTraceButtonLabel('刷新 Trace');
 }
 
-function updateTaskHeader(prompt, payload) {
+function updateTaskSummary(prompt, payload) {
   state.taskTitleText = prompt.length > 28 ? `${prompt.slice(0, 28)}…` : prompt;
   state.sessionStatus = payload?.status || null;
-  els.taskTitle.textContent = state.taskTitleText;
-  els.taskBadges.innerHTML = payload ? statusBadges(payload) : '<span class="badge info">等待提问</span>';
-  els.copyTaskButton.disabled = !state.taskId;
   updateSessionUi();
 }
 
@@ -1548,7 +1595,7 @@ async function createSession({ quiet = false } = {}) {
     state.taskTitleText = '新的研究问题';
     state.sessionStatus = null;
     restoreComposerDraft(payload.session_id);
-    updateTaskHeader('新的研究问题');
+    updateTaskSummary('新的研究问题');
     renderMessages();
     renderInspectorEmpty();
     renderTraceEmpty();
@@ -1583,7 +1630,7 @@ async function sendPrompt() {
   syncComposerScroll();
   setBusy(true);
   renderMessages();
-  updateTaskHeader(prompt);
+  updateTaskSummary(prompt);
   try {
     const payload = await requestJSON(`/sessions/${encodeURIComponent(state.sessionId)}/messages`, {
       method: 'POST',
@@ -1604,7 +1651,7 @@ async function sendPrompt() {
     } catch {
       state.taskState = null;
     }
-    updateTaskHeader(prompt, payload);
+    updateTaskSummary(prompt, payload);
     renderMessages();
     renderInspector();
     renderTraceEmpty();
@@ -1628,7 +1675,7 @@ async function sendPrompt() {
       taskId: state.taskId || '',
       completedAt: formatTime(new Date().toISOString()),
     });
-    updateTaskHeader(prompt, payload);
+    updateTaskSummary(prompt, payload);
     renderMessages();
     renderInspector();
     updateContextAndStatus();
@@ -1743,7 +1790,6 @@ function bindEvents() {
   els.menuToggleRight.addEventListener('click', () => { closeMenus(); setPaneCollapsed('right', !els.appWindow.classList.contains('right-collapsed')); });
   els.menuFocusInput.addEventListener('click', () => { closeMenus(); els.promptInput.focus(); });
   els.menuAbout.addEventListener('click', () => { closeMenus(); showToast('BioInsight v0.1.0 · 证据优先的生物医学检索工作台'); });
-  els.copyTaskButton.addEventListener('click', () => copyText(state.taskId, '任务 ID'));
   els.collapseLeft.addEventListener('click', () => setPaneCollapsed('left', true));
   els.restoreLeft.addEventListener('click', () => setPaneCollapsed('left', false));
   els.collapseRight.addEventListener('click', () => setPaneCollapsed('right', true));
@@ -1754,9 +1800,7 @@ function bindEvents() {
     if (state.taskId && !state.trace) loadTrace();
   });
 
-  document.getElementById('scopeInfoButton').addEventListener('click', () => {
-    showToast('当前检索范围：human / mouse、canonical cDNA、PubMed + NCBI。');
-  });
+  setupSettingsPage();
 
   els.messageList.addEventListener('click', (event) => {
     if (event.target.closest('#retryConnection')) {
@@ -1845,6 +1889,7 @@ function bindEvents() {
         hideScrollBottomButton();
       }
       updateCurrentRailTick();
+      syncConversationFade();
     });
   }, { passive: true });
 
@@ -1866,10 +1911,21 @@ function bindEvents() {
 
   els.traceButton.addEventListener('click', () => loadTrace());
 
-  els.historyList.addEventListener('click', (event) => {
+  // 删除菜单浮动在 body 层，事件统一在 document 上代理
+  document.addEventListener('click', (event) => {
     const retry = event.target.closest('[data-history-action="retry"]');
     if (retry) {
       loadSessions({ quiet: false });
+      return;
+    }
+    const copyTask = event.target.closest('[data-copy-task-id]');
+    if (copyTask) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (copyTask.dataset.copyTaskId) {
+        copyText(copyTask.dataset.copyTaskId, '任务 ID');
+        closeHistoryMenus();
+      }
       return;
     }
     const deleteButton = event.target.closest('[data-delete-session-id]');
@@ -1895,16 +1951,23 @@ function bindEvents() {
     if (row && !row.disabled) openSession(row.dataset.sessionId);
   });
 
-  // 展开「更多」菜单时判断剩余空间，必要时让删除菜单向上展开
   els.historyList.addEventListener('toggle', (event) => {
     const menu = event.target;
     if (!(menu instanceof HTMLElement) || !menu.classList.contains('history-more')) return;
     if (!menu.open) {
-      menu.classList.remove('popover-up');
+      if (state.historyMenu?.menu === menu) detachHistoryMenu();
       return;
     }
-    positionHistoryMenu(menu);
+    attachHistoryMenu(menu);
   }, true);
+
+  // 浮层用视口坐标定位，滚动或改变窗口尺寸时直接收起，避免和会话项错位
+  document.addEventListener('scroll', () => {
+    if (state.historyMenu) closeHistoryMenus();
+  }, true);
+  window.addEventListener('resize', () => {
+    if (state.historyMenu) closeHistoryMenus();
+  });
 
 
   els.cancelDeleteButton.addEventListener('click', () => closeDeleteConfirm());
@@ -1972,7 +2035,7 @@ function setupGlassSurfaces() {
     let frame = 0;
     document.addEventListener('pointermove', (event) => {
       const target = event.target instanceof Element
-        ? event.target.closest('.command-button, .toolbar-button, .send-button')
+        ? event.target.closest('.command-button, .send-button')
         : null;
       if (!target) return;
       const rect = target.getBoundingClientRect();
@@ -2067,6 +2130,180 @@ function resizePane(side, width) {
   } else {
     els.workspace.style.setProperty('--right-width', `${Math.max(260, Math.min(430, width))}px`);
   }
+}
+
+/* ---------- 设置抽屉 ---------- */
+
+const settingsState = { view: null, loaded: false, dirty: false };
+
+function tr(key, vars) {
+  return window.i18n ? window.i18n.t(key, vars) : key;
+}
+
+function settingsNode(id) {
+  return document.getElementById(id);
+}
+
+function setupSettingsPage() {
+  const trigger = settingsNode('settingsButton');
+  const page = settingsNode('settingsPage');
+  if (!trigger || !page) return;
+
+  // 设置页按窗口内定位，挂到 app-window 下才能用 absolute 铺满工作区
+  const windowShell = document.querySelector('.app-window');
+  if (windowShell && page.parentElement !== windowShell) windowShell.appendChild(page);
+
+  trigger.addEventListener('click', openSettingsPage);
+  settingsNode('settingsBack')?.addEventListener('click', closeSettingsPage);
+
+  page.querySelectorAll('.settings-nav-item').forEach((item) => {
+    item.addEventListener('click', () => activateSettingsTab(item.dataset.tab));
+  });
+
+  ['settingsBaseUrl', 'settingsModel', 'settingsApiKey', 'settingsNcbiEmail', 'settingsNcbiKey'].forEach((id) => {
+    settingsNode(id)?.addEventListener('input', () => {
+      settingsState.dirty = true;
+      hideSettingsSkip();
+    });
+  });
+
+  settingsNode('settingsLocale')?.addEventListener('change', (event) => {
+    window.i18n?.setLocale(event.target.value);
+  });
+
+  settingsNode('settingsSave')?.addEventListener('click', () => saveSettings({ verify: true }));
+  settingsNode('settingsSkipVerify')?.addEventListener('click', () => saveSettings({ verify: false }));
+
+  document.addEventListener('localechange', () => {
+    renderSettingsKeyHint();
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !page.hidden) {
+      event.stopPropagation();
+      closeSettingsPage();
+    }
+  }, true);
+}
+
+function openSettingsPage() {
+  const page = settingsNode('settingsPage');
+  if (!page) return;
+  page.hidden = false;
+  requestAnimationFrame(() => page.classList.add('is-open'));
+  activateSettingsTab('model');
+  loadSettings();
+  page.focus({ preventScroll: true });
+}
+
+function closeSettingsPage() {
+  const page = settingsNode('settingsPage');
+  if (!page || page.hidden) return;
+  page.classList.remove('is-open');
+  window.setTimeout(() => {
+    page.hidden = true;
+  }, 160);
+  settingsState.dirty = false;
+  hideSettingsSkip();
+}
+
+function activateSettingsTab(name) {
+  document.querySelectorAll('.settings-nav-item').forEach((item) => {
+    const active = item.dataset.tab === name;
+    item.classList.toggle('is-active', active);
+    if (active) {
+      item.setAttribute('aria-current', 'page');
+    } else {
+      item.removeAttribute('aria-current');
+    }
+  });
+  document.querySelectorAll('.settings-panel').forEach((panel) => {
+    const active = panel.dataset.panel === name;
+    panel.classList.toggle('is-active', active);
+    panel.hidden = !active;
+  });
+}
+
+async function loadSettings() {
+  if (settingsState.loaded) {
+    renderSettingsKeyHint();
+    return;
+  }
+  setSettingsStatus(tr('settings.status.loading'));
+  try {
+    const view = await requestJSON('/settings');
+    settingsState.view = view;
+    settingsState.loaded = true;
+    settingsNode('settingsBaseUrl').value = view.llm.base_url || '';
+    settingsNode('settingsModel').value = view.llm.model || '';
+    settingsNode('settingsNcbiEmail').value = view.ncbi.email || '';
+    settingsNode('settingsApiKey').value = '';
+    settingsNode('settingsNcbiKey').value = '';
+    const localeSelect = settingsNode('settingsLocale');
+    if (localeSelect) localeSelect.value = window.i18n ? window.i18n.getLocale() : 'zh-CN';
+    renderSettingsKeyHint();
+    setSettingsStatus(tr('settings.status.ready'));
+  } catch (error) {
+    setSettingsStatus(error.message || tr('settings.toast.loadFailed'), { error: true });
+  }
+}
+
+function renderSettingsKeyHint() {
+  const hint = settingsNode('settingsKeyHint');
+  const view = settingsState.view;
+  if (!hint || !view) return;
+  hint.textContent = view.llm.api_key_masked
+    ? tr('settings.note.key', { masked: view.llm.api_key_masked })
+    : tr('settings.note.noKey');
+}
+
+async function saveSettings({ verify }) {
+  const button = settingsNode('settingsSave');
+  const payload = {
+    llm: {
+      base_url: settingsNode('settingsBaseUrl').value.trim(),
+      model: settingsNode('settingsModel').value.trim(),
+      api_key: settingsNode('settingsApiKey').value.trim() || null,
+    },
+    ncbi: {
+      email: settingsNode('settingsNcbiEmail').value.trim(),
+      api_key: settingsNode('settingsNcbiKey').value.trim() || null,
+    },
+    verify,
+  };
+  if (button) button.disabled = true;
+  setSettingsStatus(tr('settings.status.saving'));
+  try {
+    const view = await requestJSON('/settings', { method: 'PUT', body: JSON.stringify(payload) });
+    settingsState.view = view;
+    settingsNode('settingsApiKey').value = '';
+    settingsNode('settingsNcbiKey').value = '';
+    renderSettingsKeyHint();
+    setSettingsStatus(tr('settings.status.saved'));
+    showToast(tr('settings.toast.saved'));
+    settingsState.dirty = false;
+    hideSettingsSkip();
+  } catch (error) {
+    setSettingsStatus(error.message || tr('settings.status.failed'), { error: true });
+    if (verify) {
+      const skip = settingsNode('settingsSkipVerify');
+      if (skip) skip.hidden = false;
+    }
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+function setSettingsStatus(message, { error = false } = {}) {
+  const status = settingsNode('settingsStatus');
+  if (!status) return;
+  status.textContent = message;
+  status.classList.toggle('is-error', error);
+}
+
+function hideSettingsSkip() {
+  const skip = settingsNode('settingsSkipVerify');
+  if (skip) skip.hidden = true;
 }
 
 if (document.readyState === 'loading') {
