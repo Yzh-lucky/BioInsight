@@ -16,6 +16,7 @@ from bioinsight.api.schemas import (
     SessionDetailResponse,
     SessionHistoryMessage,
     SessionListResponse,
+    SessionRenameRequest,
     SessionSummary,
     TaskTraceResponse,
     ToolCallTrace,
@@ -64,7 +65,9 @@ def _compact_text(value: str, limit: int) -> str:
     return f"{text[: limit - 1]}…"
 
 
-def _session_title(messages: list[MessageRecord]) -> str:
+def _session_title(session: SessionRecord, messages: list[MessageRecord]) -> str:
+    if session.title:
+        return session.title
     first_user_message = next(
         (message for message in messages if message.role == "user"),
         None,
@@ -89,7 +92,7 @@ def _session_summary(
     last_message = messages[-1] if messages else None
     return SessionSummary(
         session_id=session.session_id,
-        title=_session_title(messages),
+        title=_session_title(session, messages),
         preview=_compact_text(last_message.content, 120) if last_message else None,
         created_at=_as_utc(session.created_at),
         updated_at=max(timestamps),
@@ -174,6 +177,40 @@ def get_session(session_id: str, request: Request) -> SessionDetailResponse:
     messages = services.session_repository.list_messages(session_id)
     tasks = services.task_repository.list_records_for_session(session_id)
     return _session_detail(session, messages, tasks)
+
+
+@router.patch(
+    "/sessions/{session_id}",
+    response_model=SessionSummary,
+    tags=["sessions"],
+)
+def rename_session(
+    session_id: str,
+    body: SessionRenameRequest,
+    request: Request,
+) -> SessionSummary:
+    services = _services(request)
+    title = body.title.strip()
+    if not title:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": ErrorCode.VALIDATION_ERROR.value,
+                "message": "title must not be blank",
+            },
+        )
+    session = services.session_repository.rename(session_id, title)
+    if session is None:
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "code": ErrorCode.NOT_FOUND.value,
+                "message": f"session not found: {session_id}",
+            },
+        )
+    messages = services.session_repository.list_messages(session_id)
+    tasks = services.task_repository.list_records_for_session(session_id)
+    return _session_summary(session, messages, tasks)
 
 
 @router.delete("/sessions/{session_id}", status_code=204, tags=["sessions"])

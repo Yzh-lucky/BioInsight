@@ -28,6 +28,15 @@ class SessionRepository:
     def get(self, session_id: str) -> SessionRecord | None:
         return self.session.get(SessionRecord, session_id)
 
+    def rename(self, session_id: str, title: str) -> SessionRecord | None:
+        record = self.get(session_id)
+        if record is None:
+            return None
+        record.title = title
+        self.session.commit()
+        self.session.refresh(record)
+        return record
+
     def list_all(self) -> list[SessionRecord]:
         statement = select(SessionRecord).order_by(
             SessionRecord.created_at.desc(),

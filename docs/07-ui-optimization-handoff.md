@@ -1056,6 +1056,101 @@ UI 修改后至少检查：
 - 验证（隔离数据目录 8010 + 同一进程）：`GET /settings` 初始返回 `deepseek-chat` → `PUT` 改成 `deepseek-reasoner`（`verify=false`）→ 紧接着 `GET /settings` 返回 `deepseek-reasoner`，`restart_required=false`，且 `GET /sessions` 仍 200（DB 会话未被重建）；`ruff check src tests` 全绿，`pytest` 162 项全过（`build_app_services` 重构后既有集成测试未受影响）。
 - 资源版本：`styles.css / app.js / i18n.js` 均为 `?v=20261215r51`。
 
+### 10.27 界面语言扩展为整个工作台（2026-12-15）
+
+- 背景：10.24–10.26 的 i18n 只覆盖设置页，用户要求切语种时标题栏、左栏、对话区、右栏一起切换。
+- 字典（`i18n.js`）：由 30 余条 `settings.*` 扩到约 190 条，新增 `app.*` 命名空间（`app.menu.*`、`app.left.*`、`app.quick.*`、`app.session.*`、`app.history.*`、`app.delete.*`、`app.composer.*`、`app.inspector.*`、`app.overview.*`、`app.citations.*`、`app.source.*`、`app.evidence.*`、`app.trace.*`、`app.task.*`、`app.answer.*`、`app.welcome.*`、`app.service.*`、`app.message.*`、`app.rail.*`、`app.copy.*`、`app.toast.*`），`settings.note.language` 文案改为「语言影响整个工作台的界面文案，回答语言跟随你的提问语言」。
+- 静态文案：`index.html` 全面加标注 —— 标题、窗口 `aria-label`、三个菜单（含把标签包进 `<span>` 以免 `data-i18n` 覆盖快捷键）、窗口控制（`aria-label` + `title`）、左栏标题/工具提示/作用域/快捷问题、输入框 placeholder 与 aria、右栏标题/Tab/按钮、删除确认。`i18n.apply()` 新增 `data-i18n-title` 支持。
+- 动态文案：`app.js` 里所有写死的中文改为 `tr()`（toast、历史空态/错误态/meta、徽章 `TASK_BADGES`/`ANSWER_BADGES` 改为 key + `taskBadgeLabel()`、证据卡片、artifact 元信息、Trace 各区块、刻度预览、欢迎页、服务异常页、复制提示、透明度状态）。
+- 语言切换响应：新增 `relocalizeApp()`，在 `localechange` 时重建会话标题、历史列表、消息列表、右栏证据、Trace、输入区上下文标签；重建前记录 `scrollTop`、下一帧还原，避免切语种把对话滚到底。时间格式改用 `Intl.DateTimeFormat(currentLocale())`，消息时间改存 ISO 字符串在渲染时格式化，切语种后时间一并更新。
+- 快捷提问：左栏按钮从 `data-prompt`（写死中文）改为 `data-prompt-key`，点击时用 `promptTextFor()` 取当前语种模板；欢迎页三个示例同样由字典生成。英文语种下发英文提问，模型侧本就按提问语言作答，因此不需要改后端提示词。
+- 验证（8000 端口，headless Chrome）：切到 en-US 后左栏 `Workspace`、菜单 `Session/View/Help`、右栏 `Evidence inspector`、右栏面板 `This turn`/`Citations this turn`、输入框英文 placeholder 全部生效；切回 zh-CN 后为 `工作区`/`证据检查器`/`本轮概览`/`本轮引用`，历史 `11 条消息` 与四个快捷问题同步回中文，控制台 0 异常；`node --check app.js / i18n.js` 退出码 0。
+- 资源版本：`i18n.js / app.js` 升至 `?v=20261215r52`（`styles.css` 本轮未改，保持 r51）。
+
+### 10.28 设置页视觉重做（2026-12-15）
+
+- 问题：原设置页是一块死黑底 + 扁平行 + 深色描边输入框，导航与内容几乎同色，内容列只占左上角，右下半屏全空。
+- 材质分家：页面底色改成 `#0b0f11` 叠两处极淡天光径向（翡翠 7%、冷青 4.5%），仍是实底保证不透出工作台文字；左导航升级为 Z2 毛玻璃（渐变 + 复用 `.glass-grain` 噪点，噪点单独压到 3%）；选中项与保存按钮按 Z3 表镜处理。
+- 导航：216 → 232 px，内距 `20/12/16`，导航项 34 → 40 px 高、圆角 10 px，选中态改为白 10% 渐变胶囊 + 1 px 内高光 + 8 px 柔和投影。
+- 内容列：标题 18 → 22 px（`--text-emphasis`）；三块内容统一 `margin-inline: auto` 居中；分组卡片圆角 16 px、内距 20 px、角落柔光 + 单层淡边，去掉「卡片边框 + 输入框边框」的双层套娃 —— 输入框改用 `rgba(0,0,0,.24)` 底色 + 顶部 1 px 内阴影承托，focus 换成翡翠 42% 边 + 3 px 柔光。
+- 操作条：从「顶部分隔线 + 贴底」改为浮起的玻璃条（12 px 圆角、内高光、投影），状态文字前加 6 px 翡翠状态点（错误态转危险色），保存按钮 34 px 高、渐变翡翠 + 45° `mask-composite` 亮棱，`:active` 原位缩到 0.985。
+- 间距全部改用 `--sp-*` 令牌（4/8/12/16/20/24/32），过渡统一 180 ms。
+- 验证（8000 端口，headless Chrome 2048×1152）：导航 232 px、面板 720 px、两者之间 32 px 无重叠；底部操作条高 60 px 贴内容列底部；三个标签页内容完整，控制台 0 异常。
+- 资源版本：`styles.css / app.js / i18n.js` 升至 `?v=20261215r53`。
+- 边界改渐变（2026-12-15 补）：设置页打开时给 `.app-window` 加 `settings-open`，标题栏底边 `border-bottom-color` 置透明，改由页面顶部 72 px 白色 4.5% → 透明的渐变承接；导航右缘去掉 `border-right`，改用 `background` 里 `right / 1px 100%` 的纵向渐变细线（14%–86% 区间可见、两端淡出）。资源版本再升至 `?v=20261215r54`。
+
+### 10.29 设置页期间标题栏菜单按模态禁用（2026-12-15）
+
+- 现象：设置页打开后点标题栏「会话 / 视图 / 帮助」没有反应。
+- 根因：标题栏是独立层叠上下文（`z-index: 2` + `isolation: isolate`），`.menu-popover` 的 `z-index: 80` 只在标题栏内部生效；设置页在窗口层是 `z-index: 80`，整块盖在标题栏上下文之上，浮层展开后落在 `y≈91` 正好被设置页罩住（`elementFromPoint` 在浮层中心返回 `.settings-main`）。
+- 方案（用户选定 B）：设置页按纯模态处理，打开时 `closeMenus()` + 给 `.menu-groups` 设 `inert`，并加 `.app-window.settings-open .menu-groups { opacity: .36; pointer-events: none; }` 做视觉退后；关闭时在淡出动画结束后恢复。窗口控制按钮（最小化/最大化/关闭）不在 `.menu-groups` 内，仍可点。
+- 副作用：设置页期间「新建会话 / 显示隐藏栏 / 关于」不可用，需先返回应用。
+- 快捷键同步挂起：`bindEvents` 的全局 `keydown` 首行加 `if (isSettingsOpen()) return;`，`Ctrl N / Ctrl L / Ctrl B / Ctrl Shift B` 在设置页期间全部失效，返回工作台后恢复；`Esc` 不受影响，仍由设置页自己的捕获监听关闭设置页。
+- 资源版本：`app.js` 升至 `?v=20261215r56`（`styles.css` 保持 r55）。
+
+### 10.30 语种选择器改自绘下拉（2026-12-15）
+
+- 问题：原生 `<select>` 展开后由 Chromium/Windows 绘制选项列表（灰白底、黑字、直角），与暗色界面冲突，且 `option` 的圆角、内距、悬停态无法样式化。
+- 结构：`<select id="settingsLocale">` 换成 `.settings-select`（触发器按钮 + `#settingsLocalePanel` 浮层 + 两个 `role="option"` 条目），保留 `settingsLocale` 这个 id 以免其他代码失联；语言名直接用各自母语（简体中文 / English），不进词典。
+- 样式：触发器复用输入框规格（36 px、10 px 圆角、`rgba(0,0,0,.24)` 底 + 内阴影），展开态转翡翠描边 + 3 px 柔光、箭头 180° 翻转；浮层是 Z2 毛玻璃（`rgba(20,26,28,.86)` + `blur(28px) saturate(150%)`、12 px 圆角、1 px 亮边、`settings-select-in` 160 ms 自上淡入），选中项右侧显示翡翠对勾；`prefers-reduced-transparency` 与 `[data-reduce-transparency="true"]` 下回落 `#12181a` 实底。
+- 交互（`setupLocaleSelect` / `setLocaleSelectOpen` / `syncLocaleSelect`）：点击开合、点击外部关闭、`↑/↓` 在选项间移动、`Enter/Space` 选中、`Esc` 只收起下拉（`settingsState.localeOpen` 为真时设置页的 Esc 监听直接放行，避免连设置页一起关掉）、`Tab` 关闭；选中立即 `i18n.setLocale()`，不做额外保存。
+- 资源版本：`styles.css / app.js` 升至 `?v=20261215r57`。
+
+### 10.31 设置页与标题栏交界处同色化（2026-12-15）
+
+- 问题：标题栏（玻璃渐变叠窗口光场，合成约 `#1c2325`）、设置页顶部（白 4.5% 渐变 + 从 2% 处起的翡翠光斑，约 `#151b1d`）、左导航顶部（自带白 5% 渐变，又亮一档）三块颜色不同，去掉分隔线后交界处出现明显色阶，右上角光斑进一步放大这道坎。
+- 做法：让三块在 `y=40` 处取同一个颜色 —— 设置态标题栏改为不透明 `#151b1d → #101618` 并关掉 `::before` 的 `backdrop-filter`；设置页顶部渐变起点设为同一个 `#101618`，180 px 内淡到 `#0b0f11`；翡翠光斑中心从 `76% 2%` 下移到 `74% 24%`；左导航底色渐变顶部改为全透明，140 px 后才加到白 3.2%。
+- 代价：设置页期间标题栏不再呈玻璃质感，变成同一块哑光底；这是让接缝消失最稳的做法（不依赖取色去凑，不受窗口光场漂移影响）。
+- 资源版本：`styles.css` 升至 `?v=20261215r58`。
+
+### 10.32 移除导航底部配置文件路径（2026-12-15）
+
+- 用户判断该行属于冗余信息，占据导航下半段留白但无实际用途。
+- 删除范围：`index.html` 的 `<p class="settings-nav-foot" id="settingsEnvFile">`、`app.js` 的 `renderSettingsEnvFile()` 及其 4 处调用、`styles.css` 的 `.settings-nav-foot` 规则、`i18n.js` 的 `settings.envFile` 中英词条。
+- 验证：headless 下 `#settingsEnvFile` 与 `.settings-nav-foot` 均为 null，导航子元素回到 2 个（返回按钮 + 分组），控制台 0 异常，语种下拉正常。
+- 资源版本：`styles.css / app.js / i18n.js` 升至 `?v=20261215r59`。
+
+### 10.33 移除窗口 GlowBorder 发光环（2026-12-15）
+
+- 用户判断窗口四周那条绿色巡游光条多余，去掉后画面更干净。
+- 删除范围：`index.html` 的 `<div class="glow-border">` 与 `glow-border.js` 引用、`app.js` `init()` 里的 `GlowBorder.mount()`、`styles.css` 的 `.glow-border` 规则与 `glow-border-pulse` 关键帧、`prefers-reduced-motion` 里的对应回落、`:root` 的 `--glow-1/2/3 / --glow-width / --glow-duration` 变量，以及 `glow-border.js` 本体。
+- 窗口轮廓改由 `--shadow-window` 投影与底色对比交代，不再有描边或光条；`docs/ui-desktop/glow-border-demo.html` 作为历史演示页保留，不再被主应用引用。
+- 验证：`document.querySelectorAll('.glow-border')` 为 0，控制台 0 异常，无 `glow-border.js` 请求，工作台各面板渲染正常。
+- 资源版本：`styles.css / app.js` 升至 `?v=20261215r60`。
+
+### 10.34 设置页改为模态浮层 + 行式设置（2026-12-15）
+
+- 参照外部产品的设置范式重做形态：设置不再是整窗覆盖的工作区页面，改成窗口中央的模态面板（748×604、16 px 圆角、实底 `#121618` + 大投影），背后加 `.settings-scrim`（`rgba(3,5,6,.58)`、`z-index:70`）把工作台压暗，点击遮罩即可退出。
+- 面板内部：左索引 232 → 176 px，去掉「← 返回应用」改成内容区右上角 X（`#settingsClose`）；内容由「卡片 + 竖排字段」改为「行」——`.settings-row` 左侧标题 + 说明、右侧控件右对齐（输入框 300 px、语种下拉 168 px），行间 1 px `rgba(255,255,255,.045)` 细线，分组标题降为 11.5 px 暗灰，卡片容器与双层边框全部去掉；底部操作条改为贯通面板、仅用 1 px 上边线与内容分隔。
+- 主页面只做视觉语法统一：`.app-window` 三处天光强度下调（0.16 → 0.10、0.11 → 0.07、0.07 → 0.05），输入框边框 0.14 → 0.08、聚焦态 0.26 → 0.16；布局与功能未动。
+- 已知取舍：遮罩盖住标题栏，因此设置面板打开期间窗口控制按钮（最小化/最大化/关闭）不可点，需先 `Esc` / X / 点遮罩退出；菜单区同时保持 `inert` 与快捷键挂起。
+- 验证（headless Chrome）：面板 rect 748×604 居中，遮罩 `opacity:1`，每行两个子节点（左文案 + 右控件），X / 遮罩 / `Esc` 三种方式均可关闭且 180 ms 后 `hidden`，控制台 0 异常。
+- 资源版本：`styles.css / app.js / i18n.js` 升至 `?v=20261215r61`。
+
+### 10.35 语种选择改为保存后生效（2026-12-15）
+
+- 原行为：选中语种立即 `i18n.setLocale()`，与同页其他字段「点保存才写盘」的心智不一致。
+- 改法：`choose()` 只写 `settingsState.pendingLocale` 并标脏，`syncLocaleSelect()` 优先读草稿值，所以下拉显示待选语种而界面文案不变；`saveSettings()` 成功分支调用新增的 `applyPendingLocale()` 才真正切换并写 `localStorage`。保存失败（如 API Key 校验 400）不切换；关闭面板或重新 `loadSettings()` 时清空草稿，下拉回落到当前实际语种。
+- 文案：`settings.desc.uiLanguage` 改为「选择后需点击保存才会切换」，`settings.note.language` 补「点击『保存』才会切换」。
+- 验证：选 English 后 `document.lang` 仍为 `zh-CN`、下拉显示 English；点保存后变 `en-US`；选回中文但不保存就关闭，`lang` 保持 `en-US`；重开面板下拉与实际语种一致。
+- 资源版本：`app.js / i18n.js` 升至 `?v=20261215r62`。
+
+### 10.36 会话重命名（2026-12-15）
+
+- 后端：`SessionRecord` 新增可空 `title` 列；`init_db()` 里加 `_ensure_session_title_column()`，SQLite 下用 `PRAGMA table_info` 检测缺列再 `ALTER TABLE … ADD COLUMN`，老库无需手工迁移。`_session_title(session, messages)` 优先返回自定义标题，为空才回落到首条用户消息。新增 `PATCH /sessions/{id}`（`SessionRenameRequest`：1–120 字符，strip 后为空返回 422，不存在返回 404），返回更新后的 `SessionSummary`。
+- 前端：三点菜单第一项改为「重命名」，点后在该会话条目下方就地展开 `.session-rename`（圆角 10 px、白 4.5% 底、1 px 淡边），内含 `.session-rename-input`（32 px、深底内阴影、聚焦翡翠描边）与「取消 / 确认」（28 px、确认走翡翠主操作）；默认带入当前名称并全选，`Enter` 保存、`Esc` 取消。
+- 保存成功后除了刷新历史列表，还要同步 `state.taskTitleText`——左栏「当前会话」标题缓存了这一份，只刷新列表会导致两处标题不一致（首次实现漏了这条，已修）。
+- 验证：菜单三项顺序正确；输入框展开即聚焦全选；`Enter` 后 PATCH 200、历史行与「当前会话」标题同时更新、toast 提示、控制台 0 异常；刷新后标题保留；`Esc` 不写库。`pytest` 162 passed，`ruff` 全绿。
+- 资源版本：`styles.css / app.js / i18n.js` 升至 `?v=20261215r63`，`app.js` 修完标题同步后为 `r65`。
+
+### 10.37 重命名输入框改多行自适应（2026-12-15）
+
+- 问题：32 px 单行 `<input>` 遇到长会话名会横向滚动、右侧被裁，无法读到全名。
+- 改法：换成 `<textarea rows="1">`，配 `autoGrowRenameInput()`（`scrollHeight + 2` 夹在 `32–68 px`）；CSS 上 `resize:none`、`overflow-y:auto`、`overflow-wrap:anywhere`、`white-space:pre-wrap`、`overscroll-behavior:contain`，滚动条（Firefox `scrollbar-color`、WebKit 4 px 细条）默认透明，`hover / focus` 才显形；`maxlength=120` 与后端校验一致。
+- 键盘语义：`Enter` 保存、`Shift+Enter` 硬换行（自动折行不写入 `\n`）、`Esc` 取消；内容为空白时「确认」按钮 `disabled`，不再依赖提交后 422。
+- 验证：tagName 为 TEXTAREA；空内容 32 px，长文本长到 68 px 后不再增高（`scrollHeight 84 > clientHeight 66`），`overflow-y:auto`；`Shift+Enter` 写入换行且不触发保存；`Esc` 取消不改名称。
+- 资源版本：`styles.css / app.js` 升至 `?v=20261215r66`。
+
 ## 11. 一句话交接
 
 > 继续把 BioInsight 打磨成一个专业、克制、可追溯的桌面科研工作台：中央回答负责讲清结论，右侧证据负责证明结论，Trace 负责解释过程，所有修改都不能破坏真实 API 和现有功能。

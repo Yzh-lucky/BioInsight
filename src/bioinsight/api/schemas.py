@@ -38,6 +38,10 @@ class SessionListResponse(APIModel):
     sessions: list[SessionSummary] = Field(default_factory=list)
 
 
+class SessionRenameRequest(APIModel):
+    title: str = Field(min_length=1, max_length=120)
+
+
 class SessionHistoryMessage(APIModel):
     message_id: int
     role: str = Field(min_length=1)

@@ -28,6 +28,18 @@ def init_db(engine: Engine) -> None:
     """Create all known tables on the supplied engine."""
 
     Base.metadata.create_all(engine)
+    _ensure_session_title_column(engine)
+
+
+def _ensure_session_title_column(engine: Engine) -> None:
+    """老库的 sessions 表没有 title 列，这里补一列用于自定义会话名。"""
+
+    if engine.dialect.name != "sqlite":
+        return
+    with engine.begin() as connection:
+        columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(sessions)")}
+        if "title" not in columns:
+            connection.exec_driver_sql("ALTER TABLE sessions ADD COLUMN title VARCHAR(200)")
 
 
 def get_session_factory(engine: Engine) -> sessionmaker[Session]:
