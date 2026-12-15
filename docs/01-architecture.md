@@ -69,7 +69,14 @@ artifact 归属记录在每轮回答后写入 `session_artifacts`（`session_id`
 
 ## 4.2 存储与连接管理
 
-四个 repository 在生产环境绑定进程级 `sessionmaker`，每次读写自开事务并关闭，避免多线程请求共享同一个 SQLAlchemy Session；测试中的内存库仍可直接传入单个 Session。应用通过 FastAPI lifespan 在退出时关闭 LLM 网关与各工具的 HTTP 客户端，设置热更新交换服务后也会关闭旧的客户端栈。
+各 repository 在生产环境绑定进程级 `sessionmaker`，每次读写自开事务并关闭，避免多线程请求共享同一个 SQLAlchemy Session；测试中的内存库仍可直接传入单个 Session。应用通过 FastAPI lifespan 在退出时关闭 LLM 网关与各工具的 HTTP 客户端，设置热更新交换服务后也会关闭旧的客户端栈。
+
+## 4.3 会话分页、幂等与流式
+
+- `GET /sessions` 支持 `limit`（1–200）、`cursor`、`q` 三个可选参数：不传 `limit` 时保持全量返回，传了则按 `(updated_at, session_id)` 做键集分页并在响应里返回 `next_cursor`；`q` 同时匹配自定义标题和消息正文。
+- `sessions.updated_at` 在写消息、保存任务和重命名时刷新，列表排序和分页游标都以它为准；老库启动时自动补列并回填为 `created_at`。
+- `POST /sessions/{id}/messages` 接受可选的 `client_message_id`（1–64 位，仅字母数字与 `_.:-`）。首次请求会把完整响应写入 `turn_requests` 表，重复提交同一 ID 直接返回存储的响应，不再跑一遍 LLM。
+- `POST /sessions/{id}/messages/stream` 以 `text/event-stream` 返回 `step_started / step_completed / step_failed / answer / error / done` 事件，空闲时每 15 秒发送一次 `: ping` 注释；最终 `answer` 事件的 `data` 与同步接口响应结构一致。
 
 
 ## 5. 异常分层

@@ -59,8 +59,18 @@ class FakeRuntime:
         task_id: str,
         user_message: str,
         trace_id: str | None = None,
+        on_event: Any = None,
     ) -> TaskRunResult:
         del trace_id
+        if on_event is not None:
+            await on_event(
+                {
+                    "type": "step_started",
+                    "step_id": "article-step",
+                    "tool_name": "get_article_details",
+                    "description": "Fetch article details",
+                }
+            )
         if user_message == "explode":
             raise BioInsightError(
                 ErrorCode.UPSTREAM_UNAVAILABLE,
@@ -487,7 +497,7 @@ def test_session_history_lists_and_restores_saved_conversation(api_client: TestC
 def test_empty_session_history_and_missing_session_detail(api_client: TestClient) -> None:
     empty_response = api_client.get("/sessions")
     assert empty_response.status_code == 200
-    assert empty_response.json() == {"sessions": []}
+    assert empty_response.json() == {"sessions": [], "next_cursor": None}
 
     detail_response = api_client.get("/sessions/not-a-session")
     assert detail_response.status_code == 404
@@ -586,6 +596,90 @@ def test_delete_session_keeps_artifacts_referenced_by_other_sessions(
 
     assert api_client.delete(f"/sessions/{second_session_id}").status_code == 204
     assert not artifact_path.exists()
+
+
+def test_session_list_supports_pagination_and_search(api_client: TestClient) -> None:
+    created = []
+    for index in range(3):
+        session_id = create_session(api_client)
+        send_message(api_client, session_id, f"查询 TP53 第{index}轮")
+        created.append(session_id)
+
+    first_page = api_client.get("/sessions", params={"limit": 2}).json()
+    assert [item["session_id"] for item in first_page["sessions"]] == list(
+        reversed(created)
+    )[:2]
+    assert first_page["next_cursor"]
+
+    second_page = api_client.get(
+        "/sessions",
+        params={"limit": 2, "cursor": first_page["next_cursor"]},
+    ).json()
+    assert [item["session_id"] for item in second_page["sessions"]] == [created[0]]
+    assert second_page["next_cursor"] is None
+
+    searched = api_client.get("/sessions", params={"q": "第1轮"}).json()
+    assert [item["session_id"] for item in searched["sessions"]] == [created[1]]
+
+    invalid = api_client.get("/sessions", params={"cursor": "not-a-cursor"})
+    assert invalid.status_code == 400
+    assert invalid.json()["error"]["code"] == "INVALID_ARGUMENT"
+
+
+def test_duplicate_client_message_id_reuses_stored_response(
+    api_client: TestClient,
+) -> None:
+    session_id = create_session(api_client)
+    payload = {"message": "查询 TP53", "client_message_id": "req-1"}
+
+    first = api_client.post(f"/sessions/{session_id}/messages", json=payload)
+    second = api_client.post(f"/sessions/{session_id}/messages", json=payload)
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert second.json()["task_id"] == first.json()["task_id"]
+    assert api_client.app.state.services.answer_composer.calls == 1
+
+    detail = api_client.get(f"/sessions/{session_id}").json()
+    assert [message["role"] for message in detail["messages"]] == ["user", "assistant"]
+
+
+def test_stream_endpoint_emits_step_answer_and_done(api_client: TestClient) -> None:
+    session_id = create_session(api_client)
+
+    with api_client.stream(
+        "POST",
+        f"/sessions/{session_id}/messages/stream",
+        json={"message": "查询 TP53"},
+    ) as response:
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        body = "".join(response.iter_text())
+
+    assert "event: step_started" in body
+    assert "event: answer" in body
+    assert "event: done" in body
+
+    detail = api_client.get(f"/sessions/{session_id}").json()
+    assert [message["role"] for message in detail["messages"]] == ["user", "assistant"]
+
+
+def test_stream_endpoint_reports_compose_failure(api_client: TestClient) -> None:
+    session_id = create_session(api_client)
+
+    with api_client.stream(
+        "POST",
+        f"/sessions/{session_id}/messages/stream",
+        json={"message": "compose-fail"},
+    ) as response:
+        body = "".join(response.iter_text())
+
+    assert "event: error" in body
+    assert "answer composer is offline" in body
+    assert "event: done" in body
+
+    detail = api_client.get(f"/sessions/{session_id}").json()
+    assert [message["role"] for message in detail["messages"]] == ["user", "assistant"]
 
 
 def test_delete_unknown_session_returns_not_found(api_client: TestClient) -> None:

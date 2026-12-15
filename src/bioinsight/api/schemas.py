@@ -36,6 +36,7 @@ class SessionSummary(APIModel):
 
 class SessionListResponse(APIModel):
     sessions: list[SessionSummary] = Field(default_factory=list)
+    next_cursor: str | None = None
 
 
 class SessionRenameRequest(APIModel):
@@ -62,6 +63,12 @@ class SessionDetailResponse(APIModel):
 
 class MessageRequest(APIModel):
     message: str = Field(min_length=1)
+    client_message_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        pattern=r"^[A-Za-z0-9_.:-]+$",
+    )
 
 
 class APIErrorDetail(APIModel):

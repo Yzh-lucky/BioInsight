@@ -29,6 +29,7 @@ def init_db(engine: Engine) -> None:
 
     Base.metadata.create_all(engine)
     _ensure_session_title_column(engine)
+    _ensure_session_updated_at_column(engine)
 
 
 def _ensure_session_title_column(engine: Engine) -> None:
@@ -40,6 +41,20 @@ def _ensure_session_title_column(engine: Engine) -> None:
         columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(sessions)")}
         if "title" not in columns:
             connection.exec_driver_sql("ALTER TABLE sessions ADD COLUMN title VARCHAR(200)")
+
+
+def _ensure_session_updated_at_column(engine: Engine) -> None:
+    """老库补 updated_at 列，分页排序依赖它，历史行回填为创建时间。"""
+
+    if engine.dialect.name != "sqlite":
+        return
+    with engine.begin() as connection:
+        columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(sessions)")}
+        if "updated_at" not in columns:
+            connection.exec_driver_sql("ALTER TABLE sessions ADD COLUMN updated_at DATETIME")
+            connection.exec_driver_sql(
+                "UPDATE sessions SET updated_at = created_at WHERE updated_at IS NULL"
+            )
 
 
 def get_session_factory(engine: Engine) -> sessionmaker[Session]:

@@ -1,5 +1,5 @@
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import uuid4
 
@@ -86,6 +86,7 @@ class AgentRuntime:
         task_id: str,
         user_message: str,
         trace_id: str | None = None,
+        on_event: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> TaskRunResult:
         resolved_trace_id = trace_id or self._trace_id_factory()
         with log_context(
@@ -147,7 +148,7 @@ class AgentRuntime:
 
                 task.steps = self._materialize_steps(plan)
                 self.task_repository.save(task)
-                return await self._execute_plan(task, resolved_trace_id)
+                return await self._execute_plan(task, resolved_trace_id, on_event)
             except BioInsightError as exc:
                 issue = RuntimeIssue(
                     code=exc.code,
@@ -236,6 +237,7 @@ class AgentRuntime:
         self,
         task: TaskState,
         trace_id: str,
+        on_event: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> TaskRunResult:
         evidence: list[EvidenceItem] = []
         step_outputs: dict[str, Any] = {}
@@ -299,6 +301,15 @@ class AgentRuntime:
 
             step.status = StepStatus.RUNNING
             self.task_repository.save(task)
+            await self._emit_event(
+                on_event,
+                {
+                    "type": "step_started",
+                    "step_id": step.step_id,
+                    "tool_name": step.tool_name,
+                    "description": step.description,
+                },
+            )
             result = await self.executor.execute(
                 step.tool_name,
                 resolved_arguments,
@@ -314,6 +325,17 @@ class AgentRuntime:
             if not result.ok:
                 step.status = StepStatus.FAILED
                 self._skip_pending_from(task, index + 1)
+                await self._emit_event(
+                    on_event,
+                    {
+                        "type": "step_failed",
+                        "step_id": step.step_id,
+                        "tool_name": step.tool_name,
+                        "error_code": (
+                            result.error.code.value if result.error is not None else None
+                        ),
+                    },
+                )
                 issue = self._issue_from_tool_result(result, step.step_id)
                 return self._finish_failure(task, issue, evidence=evidence)
 
@@ -321,6 +343,14 @@ class AgentRuntime:
             step_outputs[step.step_id] = result.data
             evidence.extend(self._capture_success(task, step, result))
             self.task_repository.save(task)
+            await self._emit_event(
+                on_event,
+                {
+                    "type": "step_completed",
+                    "step_id": step.step_id,
+                    "tool_name": step.tool_name,
+                },
+            )
 
         task.status = TaskStatus.COMPLETED
         self.task_repository.save(task)
@@ -332,6 +362,14 @@ class AgentRuntime:
             artifacts=task.artifacts,
             steps_executed=task.step_count,
         )
+
+    @staticmethod
+    async def _emit_event(
+        on_event: Callable[[dict[str, Any]], Awaitable[None]] | None,
+        payload: dict[str, Any],
+    ) -> None:
+        if on_event is not None:
+            await on_event(payload)
 
     @classmethod
     def _first_empty_reference(cls, value: Any, step_outputs: dict[str, Any]) -> str | None:

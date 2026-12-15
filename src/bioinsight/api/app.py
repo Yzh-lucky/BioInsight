@@ -201,9 +201,24 @@ def create_app(services: AppServices | None = None) -> FastAPI:
         if isinstance(detail, dict):
             code = str(detail.get("code", _code_for_status(exc.status_code)))
             message = str(detail.get("message", detail))
-        else:
-            code = _code_for_status(exc.status_code)
-            message = str(detail)
+            raw_details = detail.get("details")
+            raw_suggestions = detail.get("suggestions")
+            return _error_response(
+                status_code=exc.status_code,
+                error=APIErrorDetail(
+                    code=code,
+                    message=message,
+                    retryable=bool(detail.get("retryable", False)),
+                    details=raw_details if isinstance(raw_details, dict) else {},
+                    suggestions=(
+                        [str(item) for item in raw_suggestions]
+                        if isinstance(raw_suggestions, list)
+                        else []
+                    ),
+                ),
+            )
+        code = _code_for_status(exc.status_code)
+        message = str(detail)
         return _error_response(
             status_code=exc.status_code,
             error=APIErrorDetail(code=code, message=message),

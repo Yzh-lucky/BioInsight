@@ -1,8 +1,10 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from bioinsight.domain.models import TaskState
@@ -13,10 +15,21 @@ from bioinsight.storage.models import (
     SessionRecord,
     TaskRecord,
     ToolCallRecord,
+    TurnRequestRecord,
     utc_now,
 )
 
 type SessionSource = Session | sessionmaker[Session]
+
+
+@dataclass(frozen=True)
+class TaskSummary:
+    """Task metadata used by session lists, without the heavy state_json column."""
+
+    task_id: str
+    status: str
+    created_at: datetime
+    updated_at: datetime
 
 
 class _Repository:
@@ -73,12 +86,104 @@ class SessionRepository(_Repository):
             return record
 
     def list_all(self) -> list[SessionRecord]:
+        return self.list_page(limit=None, before=None, query=None)
+
+    def list_page(
+        self,
+        *,
+        limit: int | None,
+        before: tuple[datetime, str] | None,
+        query: str | None,
+    ) -> list[SessionRecord]:
+        updated = func.coalesce(SessionRecord.updated_at, SessionRecord.created_at)
         with self._session_scope() as session:
-            statement = select(SessionRecord).order_by(
-                SessionRecord.created_at.desc(),
-                SessionRecord.session_id.desc(),
-            )
+            statement = select(SessionRecord)
+            if query:
+                pattern = f"%{query}%"
+                statement = statement.where(
+                    or_(
+                        SessionRecord.title.ilike(pattern),
+                        SessionRecord.session_id.in_(
+                            select(MessageRecord.session_id).where(
+                                MessageRecord.content.ilike(pattern)
+                            )
+                        ),
+                    )
+                )
+            if before is not None:
+                timestamp, session_id = before
+                statement = statement.where(
+                    or_(
+                        updated < timestamp,
+                        and_(updated == timestamp, SessionRecord.session_id < session_id),
+                    )
+                )
+            statement = statement.order_by(updated.desc(), SessionRecord.session_id.desc())
+            if limit is not None:
+                statement = statement.limit(limit)
             return list(session.scalars(statement))
+
+    def count_messages(self, session_id: str) -> int:
+        with self._session_scope() as session:
+            statement = (
+                select(func.count())
+                .select_from(MessageRecord)
+                .where(MessageRecord.session_id == session_id)
+            )
+            return int(session.scalar(statement) or 0)
+
+    def last_message(self, session_id: str) -> MessageRecord | None:
+        with self._session_scope() as session:
+            statement = (
+                select(MessageRecord)
+                .where(MessageRecord.session_id == session_id)
+                .order_by(MessageRecord.created_at.desc(), MessageRecord.message_id.desc())
+                .limit(1)
+            )
+            return session.scalar(statement)
+
+    def first_user_message(self, session_id: str) -> MessageRecord | None:
+        with self._session_scope() as session:
+            statement = (
+                select(MessageRecord)
+                .where(
+                    MessageRecord.session_id == session_id,
+                    MessageRecord.role == "user",
+                )
+                .order_by(MessageRecord.created_at, MessageRecord.message_id)
+                .limit(1)
+            )
+            return session.scalar(statement)
+
+    def get_turn_response(
+        self,
+        session_id: str,
+        client_message_id: str,
+    ) -> dict[str, Any] | None:
+        with self._session_scope() as session:
+            record = session.get(TurnRequestRecord, (session_id, client_message_id))
+            return dict(record.response_json) if record is not None else None
+
+    def save_turn_response(
+        self,
+        *,
+        session_id: str,
+        client_message_id: str,
+        task_id: str,
+        response: dict[str, Any],
+    ) -> None:
+        with self._session_scope() as session:
+            if session.get(TurnRequestRecord, (session_id, client_message_id)) is not None:
+                return
+            session.add(
+                TurnRequestRecord(
+                    session_id=session_id,
+                    client_message_id=client_message_id,
+                    task_id=task_id,
+                    response_json=response,
+                )
+            )
+            session.commit()
 
     def delete(self, session_id: str) -> bool:
         with self._session_scope() as session:
@@ -99,6 +204,9 @@ class SessionRepository(_Repository):
                 delete(SessionArtifactRecord).where(
                     SessionArtifactRecord.session_id == session_id
                 )
+            )
+            session.execute(
+                delete(TurnRequestRecord).where(TurnRequestRecord.session_id == session_id)
             )
             session.execute(
                 delete(SessionRecord).where(SessionRecord.session_id == session_id)
@@ -122,6 +230,11 @@ class SessionRepository(_Repository):
                 content=content,
             )
             session.add(record)
+            session.execute(
+                update(SessionRecord)
+                .where(SessionRecord.session_id == session_id)
+                .values(updated_at=utc_now())
+            )
             session.commit()
             session.refresh(record)
             return record
@@ -157,6 +270,11 @@ class TaskRepository(_Repository):
                 record.state_json = payload
                 record.updated_at = utc_now()
 
+            session.execute(
+                update(SessionRecord)
+                .where(SessionRecord.session_id == state.session_id)
+                .values(updated_at=utc_now())
+            )
             session.commit()
             session.refresh(record)
             return record
@@ -195,6 +313,22 @@ class TaskRepository(_Repository):
                 .order_by(TaskRecord.created_at, TaskRecord.task_id)
             )
             return list(session.scalars(statement))
+
+    def list_summaries_for_session(self, session_id: str) -> list[TaskSummary]:
+        """Return task metadata without loading the potentially large state_json."""
+
+        with self._session_scope() as session:
+            statement = (
+                select(
+                    TaskRecord.task_id,
+                    TaskRecord.status,
+                    TaskRecord.created_at,
+                    TaskRecord.updated_at,
+                )
+                .where(TaskRecord.session_id == session_id)
+                .order_by(TaskRecord.created_at, TaskRecord.task_id)
+            )
+            return [TaskSummary(*row) for row in session.execute(statement)]
 
 
 class ToolCallRepository(_Repository):
