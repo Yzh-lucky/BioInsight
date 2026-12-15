@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
-  <title>BioInsight 桌面工作台</title>
+  <title data-i18n="app.title">BioInsight 桌面工作台</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="styles.css?v=20261215r51">
+  <link rel="stylesheet" href="styles.css?v=20261215r66">
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -39,61 +39,60 @@
     <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"></circle><circle cx="12" cy="12" r="1"></circle><circle cx="19" cy="12" r="1"></circle></symbol>
   </svg>
 
-  <div class="app-window" id="appWindow" role="application" aria-label="BioInsight 桌面工作台">
-    <div class="glow-border" aria-hidden="true"></div>
+  <div class="app-window" id="appWindow" role="application" aria-label="BioInsight 桌面工作台" data-i18n-aria-label="app.aria.appWindow">
     <header class="titlebar">
       <div class="titlebar-main">
         <div class="titlebar-drag">
           <span class="window-logo"><img class="brand-mark" src="assets/brand-mark.png" alt="" aria-hidden="true"></span>
           <span class="window-title">BioInsight</span>
         </div>
-        <nav class="menu-groups" aria-label="应用菜单">
+        <nav class="menu-groups" aria-label="应用菜单" data-i18n-aria-label="app.aria.menu">
           <details class="menu-dropdown">
-            <summary>会话</summary>
+            <summary data-i18n="app.menu.session">会话</summary>
             <div class="menu-popover glass-grain">
-              <button class="menu-item" id="menuNewSession" type="button">新建会话<span class="shortcut">Ctrl N</span></button>
-              <button class="menu-item" id="menuCopySession" type="button">复制会话 ID<span class="shortcut"></span></button>
+              <button class="menu-item" id="menuNewSession" type="button"><span data-i18n="app.menu.newSession">新建会话</span><span class="shortcut">Ctrl N</span></button>
+              <button class="menu-item" id="menuCopySession" type="button"><span data-i18n="app.menu.copySessionId">复制会话 ID</span><span class="shortcut"></span></button>
             </div>
           </details>
           <details class="menu-dropdown">
-            <summary>视图</summary>
+            <summary data-i18n="app.menu.view">视图</summary>
             <div class="menu-popover glass-grain">
-              <button class="menu-item" id="menuToggleLeft" type="button">显示 / 隐藏会话栏<span class="shortcut">Ctrl B</span></button>
-              <button class="menu-item" id="menuToggleRight" type="button">显示 / 隐藏证据栏<span class="shortcut">Ctrl Shift B</span></button>
+              <button class="menu-item" id="menuToggleLeft" type="button"><span data-i18n="app.menu.toggleLeft">显示 / 隐藏会话栏</span><span class="shortcut">Ctrl B</span></button>
+              <button class="menu-item" id="menuToggleRight" type="button"><span data-i18n="app.menu.toggleRight">显示 / 隐藏证据栏</span><span class="shortcut">Ctrl Shift B</span></button>
               <div class="menu-separator"></div>
-              <button class="menu-item" id="menuFocusInput" type="button">聚焦问题输入框<span class="shortcut">Ctrl L</span></button>
+              <button class="menu-item" id="menuFocusInput" type="button"><span data-i18n="app.menu.focusInput">聚焦问题输入框</span><span class="shortcut">Ctrl L</span></button>
               <div class="menu-separator"></div>
-              <button class="menu-item" id="menuToggleTransparency" type="button" role="menuitemcheckbox" aria-checked="false">降低透明度<span class="shortcut" id="transparencyState">跟随系统</span></button>
+              <button class="menu-item" id="menuToggleTransparency" type="button" role="menuitemcheckbox" aria-checked="false"><span data-i18n="app.menu.reducedTransparency">降低透明度</span><span class="shortcut" id="transparencyState">跟随系统</span></button>
             </div>
           </details>
           <details class="menu-dropdown">
-            <summary>帮助</summary>
+            <summary data-i18n="app.menu.help">帮助</summary>
             <div class="menu-popover glass-grain">
-              <a class="menu-item" href="/docs" target="_blank" rel="noopener noreferrer">打开 API 文档<span class="shortcut"></span></a>
-              <button class="menu-item" id="menuAbout" type="button">关于 BioInsight<span class="shortcut"></span></button>
+              <a class="menu-item" href="/docs" target="_blank" rel="noopener noreferrer"><span data-i18n="app.menu.apiDocs">打开 API 文档</span><span class="shortcut"></span></a>
+              <button class="menu-item" id="menuAbout" type="button"><span data-i18n="app.menu.about">关于 BioInsight</span><span class="shortcut"></span></button>
             </div>
           </details>
         </nav>
       </div>
-      <div class="window-controls" aria-label="窗口控制">
-        <button class="window-control" id="windowMinimize" type="button" aria-label="最小化" title="桌面包装层中可用" disabled><svg class="icon"><use href="#i-min"></use></svg></button>
-        <button class="window-control" id="windowMaximize" type="button" aria-label="最大化" title="桌面包装层中可用" disabled><svg class="icon"><use href="#i-max"></use></svg></button>
-        <button class="window-control close" id="windowClose" type="button" aria-label="关闭" title="桌面包装层中可用" disabled><svg class="icon"><use href="#i-close"></use></svg></button>
+      <div class="window-controls" aria-label="窗口控制" data-i18n-aria-label="app.aria.windowControls">
+        <button class="window-control" id="windowMinimize" type="button" aria-label="最小化" title="桌面包装层中可用" data-i18n-aria-label="app.window.minimize" data-i18n-title="app.window.desktopOnly" disabled><svg class="icon"><use href="#i-min"></use></svg></button>
+        <button class="window-control" id="windowMaximize" type="button" aria-label="最大化" title="桌面包装层中可用" data-i18n-aria-label="app.window.maximize" data-i18n-title="app.window.desktopOnly" disabled><svg class="icon"><use href="#i-max"></use></svg></button>
+        <button class="window-control close" id="windowClose" type="button" aria-label="关闭" title="桌面包装层中可用" data-i18n-aria-label="app.window.close" data-i18n-title="app.window.desktopOnly" disabled><svg class="icon"><use href="#i-close"></use></svg></button>
       </div>
     </header>
 
     <div class="workspace" id="workspace">
-      <aside class="left-pane" aria-label="会话与检索范围">
+      <aside class="left-pane" aria-label="会话与检索范围" data-i18n-aria-label="app.aria.sessionPane">
         <div class="pane-heading">
-          <h1>工作区</h1>
+          <h1 data-i18n="app.left.workspace">工作区</h1>
           <div class="pane-heading-actions">
-            <button class="icon-button tooltip" id="settingsButton" type="button" data-tooltip="设置" data-i18n-tooltip="settings.title" aria-label="设置">
+            <button class="icon-button tooltip" id="settingsButton" type="button" data-tooltip="设置" data-i18n-tooltip="settings.title" aria-label="设置" data-i18n-aria-label="app.left.settings">
               <svg class="icon"><use href="#i-settings"></use></svg>
             </button>
-            <button class="icon-button tooltip collapse-left" id="collapseLeft" type="button" data-tooltip="收起会话栏" aria-label="收起会话栏">
+            <button class="icon-button tooltip collapse-left" id="collapseLeft" type="button" data-tooltip="收起会话栏" data-i18n-tooltip="app.left.collapseSessions" aria-label="收起会话栏" data-i18n-aria-label="app.left.collapseSessions">
               <svg class="icon"><use href="#i-chevron-left"></use></svg>
             </button>
-            <button class="icon-button restore-left" id="restoreLeft" type="button" aria-label="展开会话栏">
+            <button class="icon-button restore-left" id="restoreLeft" type="button" aria-label="展开会话栏" data-i18n-aria-label="app.left.expandSessions">
               <svg class="icon"><use href="#i-chevron-right"></use></svg>
             </button>
           </div>
@@ -101,11 +100,11 @@
         <div class="left-content">
           <button class="command-button" id="newSessionButton" type="button">
             <svg class="icon"><use href="#i-plus"></use></svg>
-            新建会话
+            <span data-i18n="app.left.newSession">新建会话</span>
             <span class="command-shortcut">Ctrl N</span>
           </button>
 
-          <div class="section-label">当前会话</div>
+          <div class="section-label" data-i18n="app.left.currentSession">当前会话</div>
           <div class="session-row active">
             <span class="session-state"></span>
             <div class="session-copy">
@@ -115,7 +114,7 @@
           </div>
 
           <div class="section-label history-label">
-            <span>历史会话</span>
+            <span data-i18n="app.left.history">历史会话</span>
             <span class="section-count" id="historyCount">0</span>
           </div>
           <div class="session-history" id="sessionHistory" aria-live="polite">
@@ -123,26 +122,26 @@
           </div>
 
 
-          <div class="section-label">检索范围</div>
+          <div class="section-label" data-i18n="app.left.scope">检索范围</div>
           <dl class="scope-list">
-            <div class="scope-row"><dt>物种</dt><dd>human · mouse</dd></div>
-            <div class="scope-row"><dt>序列类型</dt><dd>cDNA</dd></div>
-            <div class="scope-row"><dt>文献范围</dt><dd>近 90 天</dd></div>
-            <div class="scope-row"><dt>结果上限</dt><dd>5 篇</dd></div>
-            <div class="scope-row"><dt>数据源</dt><dd>PubMed · NCBI</dd></div>
+            <div class="scope-row"><dt data-i18n="app.left.scope.species">物种</dt><dd>human · mouse</dd></div>
+            <div class="scope-row"><dt data-i18n="app.left.scope.sequenceType">序列类型</dt><dd>cDNA</dd></div>
+            <div class="scope-row"><dt data-i18n="app.left.scope.literature">文献范围</dt><dd data-i18n="app.left.scope.literatureValue">近 90 天</dd></div>
+            <div class="scope-row"><dt data-i18n="app.left.scope.limit">结果上限</dt><dd data-i18n="app.left.scope.limitValue">5 篇</dd></div>
+            <div class="scope-row"><dt data-i18n="app.left.scope.sources">数据源</dt><dd>PubMed · NCBI</dd></div>
           </dl>
 
-          <div class="section-label">快捷问题</div>
+          <div class="section-label" data-i18n="app.left.quick">快捷问题</div>
           <div class="side-list">
-            <button class="side-row prompt-shortcut" type="button" data-prompt="查询人类 TP53 的最新文献，并获取标准转录本序列。"><svg class="icon"><use href="#i-search"></use></svg>查文献并取序列</button>
-            <button class="side-row prompt-shortcut" type="button" data-prompt="把第一篇文献的摘要翻译成中文。"><svg class="icon"><use href="#i-book"></use></svg>翻译第一篇摘要</button>
-            <button class="side-row prompt-shortcut" type="button" data-prompt="换成小鼠的同源基因再查一下。"><svg class="icon"><use href="#i-dna"></use></svg>切换到小鼠同源基因</button>
-            <button class="side-row prompt-shortcut" type="button" data-prompt="查询小鼠 Trp53 的 canonical cDNA 序列和近期文献。"><svg class="icon"><use href="#i-sequence"></use></svg>小鼠 Trp53 检索</button>
+            <button class="side-row prompt-shortcut" type="button" data-prompt-key="app.quick.1.prompt"><svg class="icon"><use href="#i-search"></use></svg><span data-i18n="app.quick.1.label">查文献并取序列</span></button>
+            <button class="side-row prompt-shortcut" type="button" data-prompt-key="app.quick.2.prompt"><svg class="icon"><use href="#i-book"></use></svg><span data-i18n="app.quick.2.label">翻译第一篇摘要</span></button>
+            <button class="side-row prompt-shortcut" type="button" data-prompt-key="app.quick.3.prompt"><svg class="icon"><use href="#i-dna"></use></svg><span data-i18n="app.quick.3.label">切换到小鼠同源基因</span></button>
+            <button class="side-row prompt-shortcut" type="button" data-prompt-key="app.quick.4.prompt"><svg class="icon"><use href="#i-sequence"></use></svg><span data-i18n="app.quick.4.label">小鼠 Trp53 检索</span></button>
           </div>
         </div>
       </aside>
 
-      <div class="splitter" tabindex="0" role="separator" aria-label="调整会话栏宽度" data-resize="left"></div>
+      <div class="splitter" tabindex="0" role="separator" aria-label="调整会话栏宽度" data-i18n-aria-label="app.aria.resizeSession" data-resize="left"></div>
 
       <main class="center-pane">
         <div class="message-rail" id="messageRail" aria-hidden="true"></div>
@@ -157,44 +156,44 @@
         </div>
         <div class="conversation-fade" aria-hidden="true"></div>
 
-        <button class="scroll-bottom-button" id="scrollBottomButton" type="button" aria-label="滚动到最新消息">
+        <button class="scroll-bottom-button" id="scrollBottomButton" type="button" aria-label="滚动到最新消息" data-i18n-aria-label="app.aria.scrollLatest">
           <svg class="icon" aria-hidden="true"><use href="#i-arrow-down"></use></svg>
         </button>
 
         <footer class="composer" id="composer">
           <div class="composer-box">
-            <textarea id="promptInput" rows="1" aria-label="研究问题" placeholder="输入研究问题，例如：查询 TP53 最新文献并获取 cDNA 序列"></textarea>
+            <textarea id="promptInput" rows="1" aria-label="研究问题" data-i18n-aria-label="app.aria.researchQuestion" placeholder="输入研究问题，例如：查询 TP53 最新文献并获取 cDNA 序列" data-i18n-placeholder="app.composer.placeholder"></textarea>
             <div class="composer-actions">
               <div class="attachment-tags" id="contextTags">
                 <span class="attachment-tag"><svg class="icon"><use href="#i-book"></use></svg>等待创建会话</span>
               </div>
               <span class="composer-hint" id="composerHint">Enter 发送 · Shift+Enter 换行</span>
             </div>
-            <button class="send-button" id="sendButton" type="button" aria-label="发送问题" disabled><svg class="icon"><use href="#i-send"></use></svg></button>
+            <button class="send-button" id="sendButton" type="button" aria-label="发送问题" data-i18n-aria-label="app.aria.sendQuestion" disabled><svg class="icon"><use href="#i-send"></use></svg></button>
           </div>
         </footer>
-      </main>      <div class="splitter" tabindex="0" role="separator" aria-label="调整证据栏宽度" data-resize="right"></div>
+      </main>      <div class="splitter" tabindex="0" role="separator" aria-label="调整证据栏宽度" data-i18n-aria-label="app.aria.resizeEvidence" data-resize="right"></div>
 
-      <aside class="right-pane glass-grain" aria-label="证据检查器">
+      <aside class="right-pane glass-grain" aria-label="证据检查器" data-i18n-aria-label="app.aria.inspector">
         <header class="inspector-head">
           <div class="inspector-title">
-            <h2>证据检查器</h2>
-            <span>来源、上下文与执行记录</span>
+            <h2 data-i18n="app.inspector.title">证据检查器</h2>
+            <span data-i18n="app.inspector.subtitle">来源、上下文与执行记录</span>
           </div>
           <div class="pane-heading-actions">
 
-            <button class="icon-button tooltip collapse-right" id="collapseRight" type="button" data-tooltip="收起证据栏" aria-label="收起证据栏">
+            <button class="icon-button tooltip collapse-right" id="collapseRight" type="button" data-tooltip="收起证据栏" data-i18n-tooltip="app.inspector.collapse" aria-label="收起证据栏" data-i18n-aria-label="app.inspector.collapse">
               <svg class="icon"><use href="#i-chevron-right"></use></svg>
             </button>
-            <button class="icon-button restore-right" id="restoreRight" type="button" aria-label="展开证据栏">
+            <button class="icon-button restore-right" id="restoreRight" type="button" aria-label="展开证据栏" data-i18n-aria-label="app.inspector.expand">
               <svg class="icon"><use href="#i-chevron-left"></use></svg>
             </button>
           </div>
         </header>
 
-        <div class="inspector-tabs" role="tablist" aria-label="证据检查器视图">
-          <button class="inspector-tab active" id="evidenceTab" type="button" role="tab" aria-selected="true" data-tab="evidence">证据<span class="tab-count" id="evidenceTabCount">0</span></button>
-          <button class="inspector-tab" id="traceTab" type="button" role="tab" aria-selected="false" data-tab="trace">Trace<span class="tab-count" id="traceTabCount">—</span></button>
+        <div class="inspector-tabs" role="tablist" aria-label="证据检查器视图" data-i18n-aria-label="app.aria.inspectorTabs">
+          <button class="inspector-tab active" id="evidenceTab" type="button" role="tab" aria-selected="true" data-tab="evidence"><span data-i18n="app.inspector.evidence">证据</span><span class="tab-count" id="evidenceTabCount">0</span></button>
+          <button class="inspector-tab" id="traceTab" type="button" role="tab" aria-selected="false" data-tab="trace"><span data-i18n="app.inspector.trace">Trace</span><span class="tab-count" id="traceTabCount">—</span></button>
         </div>
 
         <div class="inspector-body">
@@ -203,7 +202,7 @@
           </div>
           <div class="inspector-panel" id="panel-trace" role="tabpanel" hidden>
             <div id="traceInspector"></div>
-            <button class="trace-action trace-action--footer" id="loadTraceButton" type="button" disabled><svg class="icon"><use href="#i-refresh"></use></svg><span class="ripple-text">加载 / 刷新 Trace</span></button>
+            <button class="trace-action trace-action--footer" id="loadTraceButton" type="button" disabled><svg class="icon"><use href="#i-refresh"></use></svg><span class="ripple-text" data-i18n="app.trace.load">加载 / 刷新 Trace</span></button>
           </div>
         </div>
       </aside>
@@ -213,11 +212,11 @@
   <div class="delete-confirm-modal" id="deleteConfirmModal" hidden>
     <section class="delete-confirm-card glass-grain" role="dialog" aria-modal="true" aria-labelledby="deleteConfirmTitle" aria-describedby="deleteConfirmMessage">
       <div class="delete-confirm-icon" aria-hidden="true"><svg class="icon"><use href="#i-alert"></use></svg></div>
-      <h2 id="deleteConfirmTitle">删除这个会话？</h2>
+      <h2 id="deleteConfirmTitle" data-i18n="app.delete.title">删除这个会话？</h2>
       <p id="deleteConfirmMessage">相关消息、证据和任务记录会被删除，此操作不可撤销。</p>
       <div class="delete-confirm-actions">
-        <button class="delete-confirm-cancel" id="cancelDeleteButton" type="button">取消</button>
-        <button class="delete-confirm-submit" id="confirmDeleteButton" type="button">删除会话</button>
+        <button class="delete-confirm-cancel" id="cancelDeleteButton" type="button" data-i18n="app.delete.cancel">取消</button>
+        <button class="delete-confirm-submit" id="confirmDeleteButton" type="button" data-i18n="app.delete.confirm">删除会话</button>
       </div>
     </section>
   </div>
@@ -225,9 +224,10 @@
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <noscript>BioInsight 桌面界面需要启用 JavaScript 才能连接检索 API。</noscript>
 
-  <section class="settings-page" id="settingsPage" role="region" aria-labelledby="settingsTitle" tabindex="-1" hidden>
-    <nav class="settings-nav" aria-label="设置分类">
-      <button class="settings-back" id="settingsBack" type="button" data-i18n="settings.back">← 返回应用</button>
+  <div class="settings-scrim" id="settingsScrim" hidden></div>
+  <section class="settings-page" id="settingsPage" role="dialog" aria-modal="true" aria-labelledby="settingsTitle" tabindex="-1" hidden>
+    <nav class="settings-nav" aria-label="设置分类" data-i18n-aria-label="app.aria.settingsNav">
+      <span class="settings-nav-title" data-i18n="settings.navTitle">设置</span>
       <div class="settings-nav-group">
         <button class="settings-nav-item is-active" type="button" data-tab="model" data-i18n="settings.tab.model">模型 API</button>
         <button class="settings-nav-item" type="button" data-tab="search" data-i18n="settings.tab.search">检索</button>
@@ -237,26 +237,40 @@
 
     <div class="settings-main">
       <header class="settings-page-head">
-        <h2 id="settingsTitle" data-i18n="settings.title">设置</h2>
-        <p class="settings-subtitle" data-i18n="settings.subtitle">保存后立即生效，配置同步写入本地文件</p>
+        <div>
+          <h2 id="settingsTitle" data-i18n="settings.title">设置</h2>
+          <p class="settings-subtitle" data-i18n="settings.subtitle">保存后立即生效，配置同步写入本地文件</p>
+        </div>
+        <button class="settings-close" id="settingsClose" type="button" aria-label="关闭设置" data-i18n-aria-label="settings.close">
+          <svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg>
+        </button>
       </header>
 
       <div class="settings-body">
         <section class="settings-panel is-active" data-panel="model">
           <h3 class="settings-group-title" data-i18n="settings.group.model">模型服务</h3>
           <div class="settings-group">
-            <label class="settings-field">
-              <span class="settings-label" data-i18n="settings.field.baseUrl">模型地址</span>
+            <div class="settings-row">
+              <div class="settings-row-text">
+                <label class="settings-label" for="settingsBaseUrl" data-i18n="settings.field.baseUrl">模型地址</label>
+                <span class="settings-desc" data-i18n="settings.desc.baseUrl">兼容 OpenAI 协议的接口地址</span>
+              </div>
               <input class="settings-input" id="settingsBaseUrl" type="url" spellcheck="false" autocomplete="off" placeholder="https://api.deepseek.com">
-            </label>
-            <label class="settings-field">
-              <span class="settings-label" data-i18n="settings.field.model">模型名称</span>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-text">
+                <label class="settings-label" for="settingsModel" data-i18n="settings.field.model">模型名称</label>
+                <span class="settings-desc" data-i18n="settings.desc.model">对话请求使用的模型标识</span>
+              </div>
               <input class="settings-input" id="settingsModel" type="text" spellcheck="false" autocomplete="off" placeholder="deepseek-chat">
-            </label>
-            <label class="settings-field">
-              <span class="settings-label" data-i18n="settings.field.apiKey">API Key</span>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-text">
+                <label class="settings-label" for="settingsApiKey" data-i18n="settings.field.apiKey">API Key</label>
+                <span class="settings-desc" data-i18n="settings.desc.apiKey">留空表示保留已保存的 Key</span>
+              </div>
               <input class="settings-input" id="settingsApiKey" type="password" spellcheck="false" autocomplete="off" data-i18n-placeholder="settings.placeholder.apiKey">
-            </label>
+            </div>
           </div>
           <p class="settings-note" id="settingsKeyHint"></p>
         </section>
@@ -264,14 +278,20 @@
         <section class="settings-panel" data-panel="search" hidden>
           <h3 class="settings-group-title" data-i18n="settings.group.search">NCBI 检索</h3>
           <div class="settings-group">
-            <label class="settings-field">
-              <span class="settings-label" data-i18n="settings.field.ncbiEmail">NCBI 邮箱</span>
+            <div class="settings-row">
+              <div class="settings-row-text">
+                <label class="settings-label" for="settingsNcbiEmail" data-i18n="settings.field.ncbiEmail">NCBI 邮箱</label>
+                <span class="settings-desc" data-i18n="settings.desc.ncbiEmail">声明调用来源，需要填写真实邮箱</span>
+              </div>
               <input class="settings-input" id="settingsNcbiEmail" type="email" spellcheck="false" autocomplete="off" placeholder="you@example.com">
-            </label>
-            <label class="settings-field">
-              <span class="settings-label" data-i18n="settings.field.ncbiKey">NCBI API Key（可选）</span>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-text">
+                <label class="settings-label" for="settingsNcbiKey" data-i18n="settings.field.ncbiKey">NCBI API Key（可选）</label>
+                <span class="settings-desc" data-i18n="settings.desc.ncbiKey">可选，用于提高 E-utilities 速率上限</span>
+              </div>
               <input class="settings-input" id="settingsNcbiKey" type="password" spellcheck="false" autocomplete="off" data-i18n-placeholder="settings.placeholder.ncbiKey">
-            </label>
+            </div>
           </div>
           <p class="settings-note" data-i18n="settings.note.ncbi">NCBI 邮箱用于声明调用来源；附带 API Key 可提高 E-utilities 速率上限。</p>
         </section>
@@ -279,15 +299,24 @@
         <section class="settings-panel" data-panel="language" hidden>
           <h3 class="settings-group-title" data-i18n="settings.group.language">界面语言</h3>
           <div class="settings-group">
-            <label class="settings-field">
-              <span class="settings-label" data-i18n="settings.field.uiLanguage">界面语言</span>
-              <select class="settings-input" id="settingsLocale">
-                <option value="zh-CN">简体中文</option>
-                <option value="en-US">English</option>
-              </select>
-            </label>
+            <div class="settings-row">
+              <div class="settings-row-text">
+                <span class="settings-label" id="settingsLocaleFieldLabel" data-i18n="settings.field.uiLanguage">界面语言</span>
+                <span class="settings-desc" data-i18n="settings.desc.uiLanguage">影响整个工作台的界面文案</span>
+              </div>
+              <div class="settings-select" id="settingsLocale">
+                <button class="settings-select-trigger" id="settingsLocaleTrigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="settingsLocaleFieldLabel settingsLocaleLabel">
+                  <span id="settingsLocaleLabel">简体中文</span>
+                  <svg class="settings-select-caret" width="12" height="12" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+                </button>
+                <div class="settings-select-panel glass-grain" id="settingsLocalePanel" role="listbox" aria-labelledby="settingsLocaleFieldLabel" hidden>
+                  <button class="settings-select-option is-selected" type="button" role="option" data-locale="zh-CN" aria-selected="true"><span>简体中文</span><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></button>
+                  <button class="settings-select-option" type="button" role="option" data-locale="en-US" aria-selected="false"><span>English</span><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></button>
+                </div>
+              </div>
+            </div>
           </div>
-          <p class="settings-note" data-i18n="settings.note.language">语言只影响界面文案，回答语言将在后续版本单独提供。</p>
+          <p class="settings-note" data-i18n="settings.note.language">语言影响整个工作台的界面文案，回答语言跟随你的提问语言。</p>
         </section>
       </div>
 
@@ -301,9 +330,8 @@
     </div>
   </section>
 
-  <script src="glow-border.js?v=20261208"></script>
   <script src="ripple-button.js?v=20261208r6"></script>
-  <script src="i18n.js?v=20261215r51"></script>
-  <script src="app.js?v=20261215r51"></script>
+  <script src="i18n.js?v=20261215r63"></script>
+  <script src="app.js?v=20261215r66"></script>
 </body>
 </html>
