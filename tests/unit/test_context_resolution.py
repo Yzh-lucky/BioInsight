@@ -603,3 +603,47 @@ def test_retry_wording_is_not_treated_as_pagination(db_session: Session) -> None
     )
 
     assert resolution.mode != "more_literature"
+
+
+def test_new_topic_does_not_inherit_previous_pmid(db_session: Session) -> None:
+    """换话题时必须重新检索，不能把上一轮选中的 PMID 带进来。"""
+
+    save_state(
+        db_session,
+        task_id="task-translated",
+        pmids=["43135302"],
+        selected_pmid="43135302",
+        evidence=[
+            EvidenceRecord(
+                step_id="details",
+                tool_name="get_article_details",
+                source="PubMed",
+                data=[{"pmid": "43135302", "title": "Previous article"}],
+            )
+        ],
+    )
+
+    resolution = resolver(db_session).resolve(
+        session_id="session-1",
+        task_id="task-new-topic",
+        user_message="胆管癌手术治疗进展",
+    )
+
+    assert resolution.selected_pmid is None
+
+
+def test_translation_without_reference_uses_current_article(db_session: Session) -> None:
+    save_state(
+        db_session,
+        task_id="task-current",
+        pmids=["43135302"],
+        selected_pmid="43135302",
+    )
+
+    resolution = resolver(db_session).resolve(
+        session_id="session-1",
+        task_id="task-translate",
+        user_message="把摘要翻译成中文",
+    )
+
+    assert resolution.selected_pmid == "43135302"

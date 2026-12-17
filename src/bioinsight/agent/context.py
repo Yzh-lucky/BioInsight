@@ -200,6 +200,11 @@ class ContextResolver:
             )
 
         translating = is_translation_request(user_message)
+        if translating and selected_pmid is None:
+            # 「翻译摘要」没有指明哪一篇时，默认就是上一轮正在看的那篇
+            selected_pmid = previous.selected_pmid or (
+                candidate_pmids[0] if len(candidate_pmids) == 1 else None
+            )
         if translating:
             if selected_pmid is None:
                 return ContextResolution(
@@ -373,10 +378,8 @@ class ContextResolver:
             if len(pmids) > 1:
                 return None, "上一轮有多个候选文献，请明确是哪一篇或提供 PMID。"
 
-        if selected_pmid is not None:
-            return selected_pmid, None
-        if len(pmids) == 1:
-            return pmids[0], None
+        # 没有指向任何文献时不要再兜底沿用上一轮的 PMID：
+        # 新话题若被塞进旧 PMID，会被当成「只看这一篇」，整轮检索都被跳过
         return None, None
 
 
