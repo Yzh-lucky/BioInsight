@@ -8,13 +8,21 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from bioinsight.agent.context import ContextResolver
 from bioinsight.agent.planner import ExecutionPlan, PlannedStep
 from bioinsight.agent.runtime import AgentRuntime
 from bioinsight.agent.state import TaskRunResult
 from bioinsight.config import Settings
 from bioinsight.core.errors import ErrorCode
 from bioinsight.domain.enums import StepStatus, TaskStatus
-from bioinsight.domain.models import GeneRecord, SequenceArtifact, ToolError, ToolResult
+from bioinsight.domain.models import (
+    GeneRecord,
+    LiteratureArticle,
+    SequenceArtifact,
+    TaskState,
+    ToolError,
+    ToolResult,
+)
 from bioinsight.llm.schemas import LLMMessage, LLMResult, TokenUsage
 from bioinsight.storage.db import init_db
 from bioinsight.storage.repositories import (
@@ -29,6 +37,8 @@ from bioinsight.tools.registry import ToolRegistry
 
 class SearchInput(BaseModel):
     query: str
+    retstart: int = 0
+    max_results: int = 5
 
 
 class DetailsInput(BaseModel):
@@ -156,6 +166,8 @@ def runtime_for(
     configured: Settings,
     gateway: FakeGateway,
     tools: list[ScriptedTool],
+    *,
+    context_resolver: ContextResolver | None = None,
 ) -> AgentRuntime:
     registry = ToolRegistry()
     for tool in tools:
@@ -166,6 +178,7 @@ def runtime_for(
         registry=registry,
         task_repository=TaskRepository(db_session),
         tool_call_repository=ToolCallRepository(db_session),
+        context_resolver=context_resolver,
         retry_backoff_seconds=0,
     )
 
@@ -822,7 +835,7 @@ async def test_runtime_converts_empty_upstream_output_to_not_found(db_session: S
 
     assert result.status is TaskStatus.FAILED
     assert result.errors[0].code is ErrorCode.NOT_FOUND
-    assert "empty" in result.errors[0].message
+    assert "没有可展示的结果" in result.errors[0].message
     assert details_tool.received_arguments == []
     state = TaskRepository(db_session).get_state("task-empty-upstream")
     assert state is not None
@@ -883,3 +896,185 @@ async def test_runtime_checks_step_dependencies_before_execution(
     state = TaskRepository(db_session).get_state("task-dependency")
     assert state is not None
     assert state.steps[0].status is StepStatus.SKIPPED
+
+@pytest.mark.asyncio
+async def test_more_results_reuses_saved_query_and_offset(db_session: Session) -> None:
+    repository = TaskRepository(db_session)
+    repository.save(
+        TaskState(
+            session_id="session-1",
+            task_id="task-previous",
+            user_intent="previous search",
+            last_literature_query="TP53 cancer",
+            literature_next_offset=5,
+            status=TaskStatus.COMPLETED,
+        )
+    )
+
+    search_tool = ScriptedTool(
+        name="search_literature",
+        input_model=SearchInput,
+        results=[success(SearchResult(pmids=["99999999"], count=42), source="PubMed")],
+    )
+    details_tool = ScriptedTool(
+        name="get_article_details",
+        input_model=DetailsInput,
+        results=[
+            success(
+                [LiteratureArticle(pmid="99999999", title="Follow-up article")],
+                source="PubMed",
+            )
+        ],
+    )
+    gateway = FakeGateway([])
+    resolver = ContextResolver(repository, SessionRepository(db_session))
+    runtime = runtime_for(
+        db_session,
+        settings(),
+        gateway,
+        [search_tool, details_tool],
+        context_resolver=resolver,
+    )
+
+    result = await runtime.run_turn(
+        session_id="session-1",
+        task_id="task-more",
+        user_message="再来 10 篇",
+    )
+
+    assert result.status is TaskStatus.COMPLETED
+    assert gateway.calls == 0
+    search_arguments = search_tool.received_arguments[0]
+    assert search_arguments.query == "TP53 cancer"
+    assert search_arguments.retstart == 5
+    assert search_arguments.max_results == 10
+    state = repository.get_state("task-more")
+    assert state is not None
+    assert state.literature_next_offset == 6
+
+@pytest.mark.asyncio
+async def test_empty_search_result_is_broadened_once(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    search_tool = ScriptedTool(
+        name="search_literature",
+        input_model=SearchInput,
+        results=[
+            success(SearchResult(pmids=[], count=0), source="PubMed"),
+            success(SearchResult(pmids=["12345678"], count=1), source="PubMed"),
+        ],
+    )
+    details_tool = ScriptedTool(
+        name="get_article_details",
+        input_model=DetailsInput,
+        results=[
+            success(
+                [LiteratureArticle(pmid="12345678", title="TP53 study")],
+                source="PubMed",
+            )
+        ],
+    )
+    gateway = FakeGateway(
+        [
+            intent_payload(),
+            {
+                "steps": [
+                    {
+                        "step_id": "search-step",
+                        "tool_name": "search_literature",
+                        "args": {"query": "very narrow query"},
+                        "depends_on": [],
+                        "purpose": "Find literature.",
+                    },
+                    {
+                        "step_id": "details-step",
+                        "tool_name": "get_article_details",
+                        "args": {"pmids": "$search-step.pmids"},
+                        "depends_on": ["search-step"],
+                        "purpose": "Load abstracts.",
+                    },
+                ],
+                "clarification_needed": None,
+            },
+        ]
+    )
+    runtime = runtime_for(db_session, settings(), gateway, [search_tool, details_tool])
+
+    async def fake_broaden(*, task_id: str, query: str) -> str:
+        del task_id, query
+        return "TP53"
+
+    monkeypatch.setattr(runtime.planner, "broaden_query", fake_broaden)
+
+    result = await runtime.run_turn(
+        session_id="session-1",
+        task_id="task-broaden",
+        user_message="Find recent TP53 papers.",
+    )
+
+    assert result.status is TaskStatus.COMPLETED
+    assert search_tool.calls == 2
+    assert search_tool.received_arguments[0].query == "very narrow query"
+    assert search_tool.received_arguments[1].query == "TP53"
+
+
+@pytest.mark.asyncio
+async def test_empty_search_fails_after_single_repair_attempt(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    search_tool = ScriptedTool(
+        name="search_literature",
+        input_model=SearchInput,
+        results=[
+            success(SearchResult(pmids=[], count=0), source="PubMed"),
+            success(SearchResult(pmids=[], count=0), source="PubMed"),
+        ],
+    )
+    details_tool = ScriptedTool(
+        name="get_article_details",
+        input_model=DetailsInput,
+        results=[success({"unused": True}, source="PubMed")],
+    )
+    gateway = FakeGateway(
+        [
+            intent_payload(),
+            {
+                "steps": [
+                    {
+                        "step_id": "search-step",
+                        "tool_name": "search_literature",
+                        "args": {"query": "very narrow query"},
+                        "depends_on": [],
+                        "purpose": "Find literature.",
+                    },
+                    {
+                        "step_id": "details-step",
+                        "tool_name": "get_article_details",
+                        "args": {"pmids": "$search-step.pmids"},
+                        "depends_on": ["search-step"],
+                        "purpose": "Load abstracts.",
+                    },
+                ],
+                "clarification_needed": None,
+            },
+        ]
+    )
+    runtime = runtime_for(db_session, settings(), gateway, [search_tool, details_tool])
+
+    async def fake_broaden(*, task_id: str, query: str) -> str:
+        del task_id, query
+        return "TP53"
+
+    monkeypatch.setattr(runtime.planner, "broaden_query", fake_broaden)
+
+    result = await runtime.run_turn(
+        session_id="session-1",
+        task_id="task-broaden-fail",
+        user_message="Find recent TP53 papers.",
+    )
+
+    assert result.status is TaskStatus.FAILED
+    assert search_tool.calls == 2
+    assert result.errors[0].code is ErrorCode.NOT_FOUND

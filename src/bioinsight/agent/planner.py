@@ -3,7 +3,7 @@ from typing import Any, Self
 from pydantic import Field, model_validator
 
 from bioinsight.agent.intent import ParsedIntent
-from bioinsight.agent.prompts import build_planner_messages
+from bioinsight.agent.prompts import build_planner_messages, build_query_repair_messages
 from bioinsight.core.errors import BioInsightError, ErrorCode
 from bioinsight.domain.models import DomainModel
 from bioinsight.llm.gateway import LLMGateway
@@ -42,6 +42,12 @@ class ExecutionPlan(DomainModel):
         return self
 
 
+class BroadenQuery(DomainModel):
+    """Widened PubMed query produced when the first search returns nothing."""
+
+    query: str = Field(min_length=1)
+
+
 class Planner:
     """Builds a plan constrained to tools registered in the runtime."""
 
@@ -65,6 +71,16 @@ class Planner:
         )
         self._validate_tool_names(result.content)
         return result.content
+
+    async def broaden_query(self, *, task_id: str, query: str) -> str:
+        """检索为空时把检索式放宽一次，仍然由模型决定具体写法。"""
+
+        result = await self.gateway.generate_json(
+            task_id=task_id,
+            messages=build_query_repair_messages(query=query),
+            response_model=BroadenQuery,
+        )
+        return result.content.query.strip()
 
     def _tool_catalog(self) -> list[dict[str, Any]]:
         return [

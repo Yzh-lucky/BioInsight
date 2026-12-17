@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -31,6 +32,7 @@ from bioinsight.storage.repositories import (
     UsageRepository,
 )
 from bioinsight.tools.ncbi_gene import NCBIGeneTool
+from bioinsight.tools.ncbi_http import NcbiFetcher, NcbiRateLimiter, NcbiResponseCache
 from bioinsight.tools.ncbi_sequence import NCBISequenceTool
 from bioinsight.tools.pubmed import PubMedDetailsTool, PubMedSearchTool
 from bioinsight.tools.registry import ToolRegistry
@@ -66,10 +68,20 @@ def _build_agent_stack(
 
     gateway = LLMGateway(settings, usage_repository=usage_repository)
     registry = ToolRegistry()
-    registry.register(PubMedSearchTool(settings))
-    registry.register(PubMedDetailsTool(settings))
-    registry.register(NCBIGeneTool(settings))
-    registry.register(NCBISequenceTool(settings, artifact_store=artifact_store))
+    # 四个 NCBI 工具共享同一个 client、缓存与限流器，跨会话重复查询不会重复打上游
+    ncbi_client = httpx.AsyncClient(timeout=30.0)
+    ncbi_fetcher = NcbiFetcher(
+        ncbi_client,
+        limiter=NcbiRateLimiter(settings.ncbi_requests_per_second),
+        cache=NcbiResponseCache(settings.ncbi_cache_ttl_seconds),
+    )
+    registry.add_closable(ncbi_fetcher)
+    registry.register(PubMedSearchTool(settings, fetcher=ncbi_fetcher))
+    registry.register(PubMedDetailsTool(settings, fetcher=ncbi_fetcher))
+    registry.register(NCBIGeneTool(settings, fetcher=ncbi_fetcher))
+    registry.register(
+        NCBISequenceTool(settings, artifact_store=artifact_store, fetcher=ncbi_fetcher)
+    )
     runtime = AgentRuntime(
         settings,
         gateway=gateway,
@@ -314,12 +326,13 @@ def _status_for_error(code: ErrorCode) -> int:
         ErrorCode.NOT_FOUND: 404,
         ErrorCode.AMBIGUOUS_ENTITY: 409,
         ErrorCode.PERMISSION_DENIED: 403,
+        ErrorCode.LLM_INSUFFICIENT_BALANCE: 402,
         ErrorCode.TIMEOUT: 504,
         ErrorCode.RATE_LIMITED: 429,
         ErrorCode.UPSTREAM_UNAVAILABLE: 503,
         ErrorCode.MAX_STEPS_EXCEEDED: 422,
         ErrorCode.INTERNAL_ERROR: 500,
-    }[code]
+    }.get(code, 500)
 
 
 def _code_for_status(status_code: int) -> str:

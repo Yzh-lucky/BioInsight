@@ -201,3 +201,139 @@ async def test_empty_search_results_return_not_found(settings: Settings) -> None
     assert result.ok is False
     assert result.error is not None
     assert result.error.code is ErrorCode.NOT_FOUND
+
+
+_ARTICLE_XML = """<?xml version="1.0" ?>
+<PubmedArticleSet>
+  <PubmedArticle>
+    <MedlineCitation>
+      <Article>
+        <ArticleTitle>TP53 and BRCA1 mutations in cholangiocarcinoma</ArticleTitle>
+        <Abstract>
+          <AbstractText Label="BACKGROUND">DNA was extracted from 40 tumours.</AbstractText>
+          <AbstractText Label="RESULTS">TP53 mutations were frequent.</AbstractText>
+        </Abstract>
+      </Article>
+    </MedlineCitation>
+  </PubmedArticle>
+</PubmedArticleSet>
+"""
+
+
+def build_article_handler(
+    captured: list[httpx.Request],
+    *,
+    gene_ids: list[str],
+    summaries: dict[str, str],
+) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        if request.url.path.endswith("/efetch.fcgi"):
+            return httpx.Response(200, text=_ARTICLE_XML)
+        if request.url.path.endswith("/esearch.fcgi"):
+            return httpx.Response(
+                200,
+                json={"esearchresult": {"count": str(len(gene_ids)), "idlist": gene_ids}},
+            )
+        if request.url.path.endswith("/esummary.fcgi"):
+            return httpx.Response(
+                200,
+                json={
+                    "result": {
+                        gene_id: {"name": name}
+                        for gene_id, name in summaries.items()
+                    }
+                },
+            )
+        return httpx.Response(404)
+
+    return httpx.MockTransport(handler)
+
+
+@pytest.mark.asyncio
+async def test_resolve_gene_from_article_picks_first_matching_symbol(
+    settings: Settings,
+) -> None:
+    captured: list[httpx.Request] = []
+    handler = build_article_handler(
+        captured,
+        gene_ids=["7157", "672"],
+        summaries={"7157": "TP53", "672": "BRCA1"},
+    )
+
+    tool, client = build_tool(settings, handler)
+    async with client:
+        result = await tool.resolve_gene(
+            NCBIGeneInput(from_pmid="12345678", species="human"),
+            ToolContext(trace_id="trace-article"),
+        )
+
+    assert result.ok is True
+    assert result.data is not None
+    assert result.data.gene_id == "7157"
+    assert result.data.official_symbol == "TP53"
+
+    esearch_request = next(
+        request for request in captured if request.url.path.endswith("/esearch.fcgi")
+    )
+    term = esearch_request.url.params["term"]
+    assert "TP53[Gene Name]" in term
+    assert "BRCA1[Gene Name]" in term
+    assert "Homo sapiens[Organism]" in term
+    assert "DNA[Gene Name]" not in term
+
+
+@pytest.mark.asyncio
+async def test_resolve_gene_from_article_reports_ambiguity(settings: Settings) -> None:
+    captured: list[httpx.Request] = []
+    handler = build_article_handler(
+        captured,
+        gene_ids=["111", "222"],
+        summaries={"111": "NOT_A_CANDIDATE", "222": "ALSO_NOT"},
+    )
+
+    tool, client = build_tool(settings, handler)
+    async with client:
+        result = await tool.resolve_gene(
+            NCBIGeneInput(from_pmid="12345678", species="human"),
+            ToolContext(trace_id="trace-article-ambiguous"),
+        )
+
+    assert result.ok is False
+    assert result.error is not None
+    assert result.error.code is ErrorCode.AMBIGUOUS_ENTITY
+
+
+@pytest.mark.asyncio
+async def test_resolve_gene_from_article_without_symbols_returns_not_found(
+    settings: Settings,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            text=(
+                "<PubmedArticleSet><PubmedArticle><MedlineCitation><Article>"
+                "<ArticleTitle>DNA and RNA quality control</ArticleTitle>"
+                "<Abstract><AbstractText>PCR was repeated three times.</AbstractText></Abstract>"
+                "</Article></MedlineCitation></PubmedArticle></PubmedArticleSet>"
+            ),
+        )
+
+    tool, client = build_tool(settings, httpx.MockTransport(handler))
+    async with client:
+        result = await tool.resolve_gene(
+            NCBIGeneInput(from_pmid="12345678", species="mouse"),
+            ToolContext(trace_id="trace-article-empty"),
+        )
+
+    assert result.ok is False
+    assert result.error is not None
+    assert result.error.code is ErrorCode.NOT_FOUND
+    assert "没有出现可识别的基因符号" in result.error.message
+
+
+def test_gene_input_requires_exactly_one_source() -> None:
+    with pytest.raises(ValueError):
+        NCBIGeneInput(species="human")
+    with pytest.raises(ValueError):
+        NCBIGeneInput(gene_symbol="TP53", from_pmid="12345678", species="human")

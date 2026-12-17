@@ -218,7 +218,29 @@ async def test_tool_failure_is_not_wrapped_as_success() -> None:
 
     assert answer.status == "failed"
     assert "TIMEOUT" in answer.text
-    assert "NCBI sequence request timed out" in answer.text
+    assert "上游请求超时" in answer.text
+
+
+@pytest.mark.asyncio
+async def test_insufficient_balance_uses_actionable_wording() -> None:
+    composer = build_composer(FailingGateway())
+
+    answer = await composer.compose(
+        task_id="task-balance",
+        user_request="查一下 TP53 最新文献。",
+        evidence=[],
+        artifacts=[],
+        errors=[
+            RuntimeIssue(
+                code=ErrorCode.LLM_INSUFFICIENT_BALANCE,
+                message="模型账户余额不足，请充值或更换 API Key 后重试",
+            )
+        ],
+    )
+
+    assert answer.status == "failed"
+    assert "余额不足" in answer.text
+    assert "LLM_INSUFFICIENT_BALANCE" in answer.text
 
 
 @pytest.mark.asyncio

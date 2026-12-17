@@ -69,6 +69,13 @@ class EvidenceRecord(DomainModel):
     origin_task_id: str | None = Field(default=None, min_length=1)
 
 
+class FullTextSection(DomainModel):
+    """One titled section taken from a PMC full text."""
+
+    title: str = ""
+    text: str = Field(min_length=1)
+
+
 class LiteratureArticle(DomainModel):
     """Metadata and abstract for one PubMed article."""
 
@@ -80,6 +87,9 @@ class LiteratureArticle(DomainModel):
     abstract: str | None = None
     abstract_available: bool = False
     source_url: str | None = None
+    publication_types: list[str] = Field(default_factory=list)
+    pmcid: str | None = None
+    full_text_sections: list[FullTextSection] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def derive_abstract_available(self) -> Self:
@@ -126,5 +136,8 @@ class TaskState(DomainModel):
     evidence: list[EvidenceRecord] = Field(default_factory=list)
     pending_clarification: str | None = None
     pending_slot: Literal["gene_symbol", "pmid"] | None = None
+    # 上一次文献检索的检索式与下一页起点，用于「再来 N 篇」翻页
+    last_literature_query: str | None = None
+    literature_next_offset: int = Field(default=0, ge=0)
     step_count: int = Field(default=0, ge=0)
     status: TaskStatus = TaskStatus.CREATED

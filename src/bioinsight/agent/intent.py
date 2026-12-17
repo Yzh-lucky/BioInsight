@@ -1,3 +1,4 @@
+import re
 from typing import Literal
 
 from pydantic import Field
@@ -20,6 +21,8 @@ _BIOMEDICAL_INTENTS = frozenset(
     {"literature_search", "sequence_retrieval", "combined"}
 )
 _SEQUENCE_INTENTS = frozenset({"sequence_retrieval", "combined"})
+_LITERATURE_INTENTS = frozenset({"literature_search", "combined"})
+_LATIN_LETTER_PATTERN = re.compile(r"[A-Za-z]")
 
 
 class IntentEntities(DomainModel):
@@ -90,9 +93,13 @@ class IntentParser:
             intent.user_intent in _SEQUENCE_INTENTS
             and intent.entities.gene_symbol is None
             and intent.entities.gene_id is None
-            and clarification is None
         ):
-            clarification = "请明确你指的是哪个基因；当前请求缺少可解析的基因名称或 ID。"
+            effective_pmid = entity_updates.get("pmid", intent.entities.pmid)
+            if effective_pmid is not None:
+                # 文献已经确定时不再要求用户报基因名，交给工具从文献内容里解析
+                _append_unique(assumptions, "未指定基因，将从文献 PMID 内容中解析")
+            elif clarification is None:
+                clarification = "请明确你指的是哪个基因；当前请求缺少可解析的基因名称或 ID。"
 
         standard_transcript = any(
             phrase in user_message.lower()
@@ -105,6 +112,17 @@ class IntentParser:
         ):
             clarification = None
             _append_unique(assumptions, "标准转录本按 cdna 处理")
+
+        if intent.user_intent in _LITERATURE_INTENTS:
+            normalized_query = _normalize_literature_query(
+                entity_updates.get("literature_query", intent.entities.literature_query),
+                gene_symbol=entity_updates.get(
+                    "gene_symbol", intent.entities.gene_symbol
+                ),
+                assumptions=assumptions,
+            )
+            if normalized_query is not None:
+                entity_updates["literature_query"] = normalized_query
 
         entities = intent.entities.model_copy(update=entity_updates)
         return intent.model_copy(
@@ -119,3 +137,25 @@ class IntentParser:
 def _append_unique(values: list[str], value: str) -> None:
     if value not in values:
         values.append(value)
+
+
+def _normalize_literature_query(
+    query: str | None,
+    *,
+    gene_symbol: str | None,
+    assumptions: list[str],
+) -> str | None:
+    """兜底保证检索式里至少有一个 PubMed 能索引的英文词。
+
+    模型偶尔会把中文主题原样写进 literature_query，PubMed 对纯中文 term 基本零命中。
+    有基因符号时退化为基因符号检索并记录假设，避免整轮任务直接空手而归。
+    """
+
+    if query is not None and _LATIN_LETTER_PATTERN.search(query):
+        return None
+    if gene_symbol:
+        _append_unique(assumptions, "检索式缺少英文关键词，已退化为基因符号检索")
+        return f"{gene_symbol}[Title/Abstract]"
+    if query is not None:
+        _append_unique(assumptions, "检索式缺少英文关键词，PubMed 可能返回 0 条")
+    return None

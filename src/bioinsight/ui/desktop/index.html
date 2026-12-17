@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title data-i18n="app.title">BioInsight 桌面工作台</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="styles.css?v=20261215r68">
+  <link rel="stylesheet" href="styles.css?v=20261217r69">
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -198,6 +198,10 @@
 
         <div class="inspector-body">
           <div class="inspector-panel" id="panel-evidence" role="tabpanel">
+            <div class="evidence-toolbar">
+              <button class="evidence-export" id="exportMarkdownButton" type="button" data-export-format="markdown"><span data-i18n="app.evidence.exportMarkdown">导出 Markdown</span></button>
+              <button class="evidence-export" id="exportBibtexButton" type="button" data-export-format="bibtex"><span data-i18n="app.evidence.exportBibtex">导出 BibTeX</span></button>
+            </div>
             <div id="evidenceInspector"></div>
           </div>
           <div class="inspector-panel" id="panel-trace" role="tabpanel" hidden>
@@ -331,7 +335,7 @@
   </section>
 
   <script src="ripple-button.js?v=20261208r6"></script>
-  <script src="i18n.js?v=20261215r66"></script>
-  <script src="app.js?v=20261215r69"></script>
+  <script src="i18n.js?v=20261217r67"></script>
+  <script src="app.js?v=20261217r70"></script>
 </body>
 </html>

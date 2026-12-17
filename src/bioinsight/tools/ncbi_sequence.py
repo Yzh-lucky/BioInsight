@@ -13,6 +13,7 @@ from bioinsight.domain.models import ToolError as ToolErrorPayload
 from bioinsight.storage.artifacts import ArtifactStore
 from bioinsight.tools.base import ToolContext
 from bioinsight.tools.ncbi_gene import SupportedSpecies
+from bioinsight.tools.ncbi_http import NcbiFetcher
 
 _ACCESSION_PATTERN = re.compile(r"^[A-Z]{2}_\d+\.\d+$")
 _VARIANT_1_PATTERN = re.compile(r"\btranscript variant 1\b", re.IGNORECASE)
@@ -85,6 +86,7 @@ class NCBISequenceTool:
         *,
         artifact_store: ArtifactStore | None = None,
         client: httpx.AsyncClient | None = None,
+        fetcher: NcbiFetcher | None = None,
         esearch_url: str = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
         esummary_url: str = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi",
         efetch_url: str = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi",
@@ -95,8 +97,14 @@ class NCBISequenceTool:
         self.esearch_url = esearch_url
         self.esummary_url = esummary_url
         self.efetch_url = efetch_url
-        self.client = client or httpx.AsyncClient(timeout=timeout_seconds)
-        self._owns_client = client is None
+        if fetcher is not None:
+            self.fetcher = fetcher
+            self.client = None
+            self._owns_client = False
+        else:
+            self.client = client or httpx.AsyncClient(timeout=timeout_seconds)
+            self._owns_client = client is None
+            self.fetcher = NcbiFetcher(self.client)
 
     async def run(
         self,
@@ -232,7 +240,7 @@ class NCBISequenceTool:
 
     async def _get_response(self, url: str, params: dict[str, str]) -> httpx.Response:
         try:
-            response = await self.client.get(url, params=params)
+            response = await self.fetcher.get(url, params=params)
         except httpx.TimeoutException as exc:
             raise _RequestFailure(ErrorCode.TIMEOUT, "NCBI sequence request timed out") from exc
         except httpx.RequestError as exc:
@@ -390,7 +398,7 @@ class NCBISequenceTool:
 
     async def aclose(self) -> None:
         if self._owns_client:
-            await self.client.aclose()
+            await self.fetcher.aclose()
 
 
 def _accession_sort_key(candidate: _TranscriptCandidate) -> tuple[int, int]:

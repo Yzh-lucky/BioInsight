@@ -257,3 +257,28 @@ async def test_authentication_error_is_not_retried(
 
     assert exc_info.value.code is ErrorCode.PERMISSION_DENIED
     assert client.chat.completions.create.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_insufficient_balance_is_reported_without_retry(
+    settings: Settings,
+    usage_repository: UsageRepository,
+) -> None:
+    """余额不足重试只会继续失败，必须直接给出可操作提示。"""
+
+    request = httpx2.Request("POST", "https://api.example.test/v1/chat/completions")
+    response = httpx2.Response(402, request=request)
+    payment_error = openai.APIStatusError("insufficient balance", response=response, body=None)
+    client = make_client(payment_error)
+    gateway = LLMGateway(settings, usage_repository=usage_repository, client=client)
+
+    with pytest.raises(BioInsightError) as exc_info:
+        await gateway.generate_text(
+            task_id="task-1",
+            messages=[LLMMessage(role="user", content="No balance")],
+        )
+
+    assert exc_info.value.code is ErrorCode.LLM_INSUFFICIENT_BALANCE
+    assert "余额不足" in exc_info.value.message
+    assert exc_info.value.retryable is False
+    assert client.chat.completions.create.await_count == 1

@@ -4,12 +4,13 @@ import binascii
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
+from bioinsight.agent.export import render_bibtex, render_markdown
 from bioinsight.agent.task_manager import TaskJob, TaskManager
 from bioinsight.api.schemas import (
     APIErrorDetail,
@@ -706,6 +707,38 @@ def get_task(task_id: str, request: Request) -> TaskState:
             },
         )
     return task
+
+
+@router.get("/tasks/{task_id}/export", tags=["tasks"])
+def export_task(
+    task_id: str,
+    request: Request,
+    format: Literal["markdown", "bibtex"] = "markdown",
+) -> Response:
+    """把该轮任务的文献证据导出为文件，内容完全取自落库证据。"""
+
+    task = _services(request).task_repository.get_state(task_id)
+    if task is None:
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "code": ErrorCode.NOT_FOUND.value,
+                "message": f"task not found: {task_id}",
+            },
+        )
+    if format == "bibtex":
+        content = render_bibtex(task)
+        media_type = "application/x-bibtex; charset=utf-8"
+        filename = f"bioinsight-{task_id}.bib"
+    else:
+        content = render_markdown(task)
+        media_type = "text/markdown; charset=utf-8"
+        filename = f"bioinsight-{task_id}.md"
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.get(

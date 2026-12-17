@@ -14,6 +14,7 @@ from bioinsight.core.errors import BioInsightError, ErrorCode, ToolError
         (ErrorCode.NOT_FOUND, False),
         (ErrorCode.AMBIGUOUS_ENTITY, False),
         (ErrorCode.PERMISSION_DENIED, False),
+        (ErrorCode.LLM_INSUFFICIENT_BALANCE, False),
         (ErrorCode.MAX_STEPS_EXCEEDED, False),
     ],
 )

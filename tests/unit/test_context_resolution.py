@@ -48,6 +48,8 @@ def save_state(
     evidence: list[EvidenceRecord] | None = None,
     status: TaskStatus = TaskStatus.CREATED,
     pending_slot: str | None = None,
+    last_literature_query: str | None = None,
+    literature_next_offset: int = 0,
 ) -> TaskState:
     state = TaskState(
         session_id="session-1",
@@ -61,6 +63,8 @@ def save_state(
         evidence=evidence or [],
         status=status,
         pending_slot=pending_slot,  # type: ignore[arg-type]
+        last_literature_query=last_literature_query,
+        literature_next_offset=literature_next_offset,
     )
     TaskRepository(db_session).save(state)
     return state
@@ -549,3 +553,53 @@ def test_gene_clarification_records_pending_slot(db_session: Session) -> None:
 
     assert resolution.mode == "clarification"
     assert resolution.clarification_slot == "gene_symbol"
+
+
+def test_more_results_continues_saved_literature_search(db_session: Session) -> None:
+    save_state(
+        db_session,
+        task_id="task-search",
+        last_literature_query="TP53[Title/Abstract]",
+        literature_next_offset=5,
+    )
+
+    resolution = resolver(db_session).resolve(
+        session_id="session-1",
+        task_id="task-more",
+        user_message="再来 10 篇",
+    )
+
+    assert resolution.mode == "more_literature"
+    assert resolution.literature_query == "TP53[Title/Abstract]"
+    assert resolution.literature_offset == 5
+    assert resolution.literature_limit == 10
+
+
+def test_more_results_without_saved_query_asks_for_topic(db_session: Session) -> None:
+    save_state(db_session, task_id="task-empty")
+
+    resolution = resolver(db_session).resolve(
+        session_id="session-1",
+        task_id="task-more",
+        user_message="还有更多吗",
+    )
+
+    assert resolution.mode == "clarification"
+    assert "没有可继续的文献检索" in (resolution.clarification_needed or "")
+
+
+def test_retry_wording_is_not_treated_as_pagination(db_session: Session) -> None:
+    save_state(
+        db_session,
+        task_id="task-search",
+        last_literature_query="TP53[Title/Abstract]",
+        literature_next_offset=5,
+    )
+
+    resolution = resolver(db_session).resolve(
+        session_id="session-1",
+        task_id="task-retry",
+        user_message="再来一次",
+    )
+
+    assert resolution.mode != "more_literature"

@@ -1604,6 +1604,9 @@ function renderArticles(payload, taskId) {
     const originChip = origin
       ? `<span class="record-origin${origin.inherited ? ' is-inherited' : ''}">${escapeHtml(origin.text)}</span>`
       : '';
+    const publicationTypes = Array.isArray(article.publication_types)
+      ? article.publication_types.filter((value) => typeof value === 'string' && value.trim()).slice(0, 3)
+      : [];
     return `
       <li class="record-row" id="${escapeAttribute(domId)}">
         <span class="record-index">${index + 1}</span>
@@ -1613,6 +1616,7 @@ function renderArticles(payload, taskId) {
           <div class="record-meta">
             ${article.journal ? `<span>${escapeHtml(article.journal)}</span><span>·</span>` : ''}
             ${article.publication_date ? `<span>${escapeHtml(article.publication_date)}</span><span>·</span>` : ''}
+            ${publicationTypes.map((type) => `<span class="record-pubtype">${escapeHtml(type)}</span>`).join('')}
             ${article.doi ? `<span class="mono">DOI ${escapeHtml(article.doi)}</span><span>·</span>` : ''}
             <span>${abstractAvailable ? escapeHtml(tr('app.evidence.abstractAvailable')) : escapeHtml(tr('app.evidence.abstractUnavailable'))}</span>
           </div>
@@ -2898,3 +2902,26 @@ if (document.readyState === 'loading') {
 } else {
   init();
 }
+
+function exportEvidence(format) {
+  const taskId = activeTaskId();
+  if (!taskId) {
+    showToast(tr('app.trace.needSearch'));
+    return;
+  }
+  const extension = format === 'bibtex' ? 'bib' : 'md';
+  const link = document.createElement('a');
+  link.href = `${API_BASE}/tasks/${encodeURIComponent(taskId)}/export?format=${format}`;
+  link.download = `bioinsight-${taskId}.${extension}`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
+document.addEventListener('click', (event) => {
+  const trigger = event.target.closest('[data-export-format]');
+  if (!trigger) {
+    return;
+  }
+  exportEvidence(trigger.dataset.exportFormat);
+});

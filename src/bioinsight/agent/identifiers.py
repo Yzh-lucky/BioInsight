@@ -9,7 +9,7 @@ _PMID_PATTERN = re.compile(
 )
 _BARE_PMID_PATTERN = re.compile(r"(?<![\d.])(\d{7,9})(?![\d.])")
 _LITERATURE_HINT_PATTERN = re.compile(
-    r"文献|文章|摘要|论文|paper|article|abstract",
+    r"文献|文章|摘要|论文|paper|article|abstract|这(?:篇|个|条)|那(?:篇|个|条)",
     re.IGNORECASE,
 )
 
@@ -27,9 +27,16 @@ _CN_DIGITS = {
     "九": 9,
 }
 # 第1篇 / 第一篇 / 第十一篇 / 第二十三篇 / 第 12 条
-_ORDINAL_PATTERN = re.compile(r"第\s*([一二三四五六七八九十两]+|\d+)\s*(?:篇|条|个|项)")
-_LAST_ARTICLE_PATTERN = re.compile(r"(?:最后|末)\s*一?\s*(?:篇|条|个)")
-_FROM_END_PATTERN = re.compile(r"倒数\s*第?\s*([一二三四五六七八九十两]+|\d+)\s*(?:篇|条|个)")
+_ORDINAL_PATTERN = re.compile(
+    # 「第一个基因」这类指代不是文献序号，用负向断言排除
+    r"第\s*([一二三四五六七八九十两]+|\d+)\s*(?:篇|条|项|个(?!基因|序列|物种|问题|选项|指标))"
+)
+_LAST_ARTICLE_PATTERN = re.compile(
+    r"(?:最后|末)\s*一?\s*(?:篇|条|个(?!基因|序列|物种|问题|选项|指标))"
+)
+_FROM_END_PATTERN = re.compile(
+    r"倒数\s*第?\s*([一二三四五六七八九十两]+|\d+)\s*(?:篇|条|个(?!基因|序列|物种|问题|选项|指标))"
+)
 
 _TRANSLATION_PATTERN = re.compile(
     r"(?:翻译|译成|译为|translate|translation).{0,30}(?:摘要|abstract)|"

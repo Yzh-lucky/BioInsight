@@ -40,6 +40,17 @@
 }
 ```
 
+也可只给文献来源，由工具从文章里解析基因：
+
+```json
+{
+  "from_pmid": "42196600",
+  "species": "mouse"
+}
+```
+
+`gene_symbol` 与 `from_pmid` 必须二选一，同时给出或都不给都会被输入校验拒绝。
+
 输出：
 
 ```json
@@ -73,6 +84,11 @@ mouse -> Mus musculus
 - 多个候选返回 `AMBIGUOUS_ENTITY`，候选 `Gene ID: official_symbol` 列表放入 `suggestions`；
 - 成功结果返回官方符号、Gene ID、用户请求的规范物种名、别名和 NCBI Gene 来源 URL。
 
+`from_pmid` 走另一条链路：先用 efetch 取题录与摘要，按大写符号形态提取候选基因名
+（过滤 DNA / PCR 这类技术缩写），再用一次 ESearch 批量确认，按候选出现顺序取第一个官方
+符号完全一致的记录；只回来一条记录时接受别名匹配。ELink 的 pubmed→gene 链接已不返回
+linksetdbs，因此不再使用。
+
 ## search_literature
 
 输入：
@@ -83,6 +99,7 @@ mouse -> Mus musculus
   "date_from": "2026-09-01",
   "date_to": "2026-11-30",
   "max_results": 5,
+  "retstart": 0,
   "sort": "pub_date_desc"
 }
 ```
@@ -109,9 +126,14 @@ https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi
 - 固定：`db=pubmed`、`retmode=json`；
 - 查询：`term`；
 - 限制：`retmax`；
+- 翻页：`retstart`，仅在大于 0 时发送；「再来 N 篇」据此续取；
 - 日期范围：`datetype=pdat`、`mindate`、`maxdate`，格式为 `YYYY/MM/DD`；
 - 排序：`pub_date_desc -> pub date`、`relevance -> relevance`；
 - 调用方标识：`tool`、`email`，以及可选 `api_key`。
+
+检索式约束：`query` 必须是英文 PubMed 检索式。意图层负责把中文主题翻译成英文术语并
+拼上 MeSH / 字段标签；若模型仍返回纯中文且带基因符号，意图层会退化为
+`<gene>[Title/Abstract]` 并记录假设，避免零命中。
 
 返回约束：
 
@@ -129,7 +151,8 @@ https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi
 
 ```json
 {
-  "pmids": ["12345678"]
+  "pmids": ["12345678"],
+  "include_full_text": false
 }
 ```
 
@@ -143,13 +166,16 @@ https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi
 - abstract
 - abstract_available
 - source_url
+- publication_types（证据类型标签，已剔除 `Journal Article` 这类泛类型）
+- pmcid、full_text_sections（仅在 `include_full_text=true` 且 PMC 有开放全文时出现）
 
 ### PubMed 详情实现约束
 
 `PubMedDetailsTool.get_article_details()` 使用：
 
-- `esummary.fcgi`：标题、期刊、发表日期和 DOI；
-- `efetch.fcgi`：摘要 XML。
+- `esummary.fcgi`：标题、期刊、发表日期、DOI 与证据类型；
+- `efetch.fcgi`：摘要 XML；
+- PMC ID Converter + `efetch.fcgi?db=pmc`：`include_full_text=true` 时的正文段落。
 
 约束：
 
@@ -158,7 +184,8 @@ https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi
 - ESummary 中不存在的 PMID 不会进入结果；
 - 返回顺序与输入 PMID 顺序一致；
 - 摘要缺失时 `abstract` 为 `null`，且 `abstract_available=false`；
-- `source_url` 固定为 `https://pubmed.ncbi.nlm.nih.gov/<PMID>/`。
+- `source_url` 固定为 `https://pubmed.ncbi.nlm.nih.gov/<PMID>/`；
+- 全文只取章节标题与段落，最多 6 段、总计约 6000 字；任何一步失败都退回摘要级结果，不影响主流程。
 
 ## get_sequence
 

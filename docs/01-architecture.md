@@ -140,6 +140,21 @@ queued -> running -> completed
 前端按 `session_id` 分桶保存消息、任务状态、未读标记与事件流，切换会话只切换视图，不影响其它会话正在执行的 `EventSource`；侧栏用同一根状态条表示排队中、执行中、失败与未读。
 
 
+## 4.5 检索增强
+
+- 检索式构造：意图提示词要求 `entities.literature_query` 必须是英文 PubMed 检索式，
+  中文主题先翻译成英文术语再拼 MeSH / 字段标签；模型仍返回纯中文时，意图层退化为
+  `<gene>[Title/Abstract]` 并记录假设。
+- 翻页：`TaskState` 记录 `last_literature_query` 与 `literature_next_offset`，检索成功后
+  自动更新；「再来 N 篇 / 还有更多」由上下文解析识别为 `more_literature` 模式，运行时直接
+  构造 search + details 两步计划，不再经过规划器。
+- 空结果修复：`search_literature` 返回 0 条时，运行时调用一次 `broaden_query` 放宽检索式
+  并重跑同一工具，最多一次；仍为空则返回 `NOT_FOUND` 与可操作文案。
+- 文献→序列：`resolve_gene` 支持 `from_pmid`，从题录与摘要提取候选基因符号并回 Gene 库确认；
+  规划器允许序列步骤依赖该解析步骤，但仍禁止把 PMID 当基因符号或检索词。
+- 证据导出：`GET /tasks/{task_id}/export?format=markdown|bibtex` 直接读取落库证据生成文件，
+  内容与界面引用一致，不重新访问 PubMed。
+
 ## 5. 异常分层
 
 | 错误类型 | 处理者 | 策略 |
@@ -149,9 +164,23 @@ queued -> running -> completed
 | 5xx | 执行器 | 退避后重试 |
 | 参数非法 | 规划器 | 校验错误反馈给模型 |
 | 基因不存在 | 实体解析 | 给出候选或澄清 |
-| 结果为空 | 规划器 | 有限次改写查询 |
+| 结果为空 | 运行时就地放宽一次检索式 | 仅一次，仍为空则 `NOT_FOUND` |
 | 模型输出非法 | LLM 网关 | 结构化修复重试 |
+| 余额不足（402） | LLM 网关 | 不重试，直接给 `LLM_INSUFFICIENT_BALANCE` 与可操作文案 |
 | 达到步数上限 | 执行器 | 停止并报告 |
+
+失败文案按错误码固定，不再把上游英文措辞直接抛给用户：余额、限流、超时、上游不可用、
+步数超限、无结果、模型输出异常各有独立提示，其余错误保留 `CODE：message` 形态便于排查。
+
+## 5.1 NCBI 访问策略
+
+四个 NCBI 工具共享同一个 `httpx.AsyncClient`、一个全局限流器与一个 TTL 缓存
+（`tools/ncbi_http.py`）：
+
+- 限流：`ncbi_requests_per_second`（默认 3 次/秒，无 API key 时的安全值）；
+- 缓存：同一 URL + 查询参数在 `ncbi_cache_ttl_seconds`（默认 1800 秒）内直接复用，
+  `api_key` 不参与缓存键；只缓存 2xx 响应；
+- 缓存与限流都在 `NcbiFetcher.get()` 内完成，工具代码不再各自管理连接。
 
 ## 6. 日志字段
 

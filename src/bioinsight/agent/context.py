@@ -34,12 +34,23 @@ _SPECIES_SWITCH_PATTERN = re.compile(
 _SLOT_TOKEN_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9-]{1,14}|\d{1,9}")
 _GENE_SYMBOL_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9-]{1,14}")
 _SLOT_STOPWORDS = frozenset({"human", "mouse", "gene", "symbol", "pmid", "id", "the", "and"})
+# 「再来一次」属于重试，不算翻页，所以用负向断言把它排除掉
+_MORE_RESULTS_PATTERN = re.compile(
+    r"(更多|还有(?:更多|别的|其他|吗)|继续(?:找|检索|看)|接着找|下一页|翻页|"
+    r"再来(?!一次|一遍|试)|more results?)",
+    re.IGNORECASE,
+)
+_MORE_RESULTS_COUNT_PATTERN = re.compile(
+    r"(\d{1,3})\s*(?:篇|条|个|results?|papers?)",
+    re.IGNORECASE,
+)
+_DEFAULT_MORE_RESULTS = 10
 
 
 class ContextResolution(DomainModel):
     """Resolved references and reusable state for one follow-up turn."""
 
-    mode: Literal["normal", "reuse_evidence", "clarification"] = "normal"
+    mode: Literal["normal", "reuse_evidence", "clarification", "more_literature"] = "normal"
     rewritten_message: str = Field(min_length=1)
     previous_state: TaskState | None = None
     selected_pmid: str | None = None
@@ -51,6 +62,10 @@ class ContextResolution(DomainModel):
     intent_override: UserIntent | None = None
     clarification_needed: str | None = None
     clarification_slot: Literal["gene_symbol", "pmid"] | None = None
+    # 翻页追检索时带上的原检索式、起点与条数
+    literature_query: str | None = None
+    literature_offset: int = Field(default=0, ge=0)
+    literature_limit: int = Field(default=0, ge=0)
 
 
 class ContextResolver:
@@ -109,6 +124,23 @@ class ContextResolver:
                 ),
                 previous_state=previous,
                 selected_pmid=explicit_pmid,
+            )
+
+        if _MORE_RESULTS_PATTERN.search(user_message):
+            if previous.last_literature_query is None:
+                return ContextResolution(
+                    mode="clarification",
+                    rewritten_message=user_message,
+                    previous_state=previous,
+                    clarification_needed="上一轮没有可继续的文献检索，请先给出检索主题。",
+                )
+            return ContextResolution(
+                mode="more_literature",
+                rewritten_message=user_message,
+                previous_state=previous,
+                literature_query=previous.last_literature_query,
+                literature_offset=previous.literature_next_offset,
+                literature_limit=_requested_result_count(user_message),
             )
 
         switched_species = self._switched_species(user_message)
@@ -349,3 +381,13 @@ class ContextResolver:
 
 
 __all__ = ["ContextResolution", "ContextResolver"]
+
+
+def _requested_result_count(message: str) -> int:
+    """从「再来 10 篇」这类句子取条数，取不到按默认 10 篇。"""
+
+    match = _MORE_RESULTS_COUNT_PATTERN.search(message)
+    if match is None:
+        return _DEFAULT_MORE_RESULTS
+    count = int(match.group(1))
+    return max(1, min(count, 25))

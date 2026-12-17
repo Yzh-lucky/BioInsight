@@ -298,3 +298,99 @@ async def test_model_provided_pmid_is_kept() -> None:
     )
 
     assert intent.entities.pmid == "11111111"
+
+
+@pytest.mark.asyncio
+async def test_english_pubmed_query_is_kept_verbatim() -> None:
+    query = '("cholangiocarcinoma"[MeSH Terms] OR cholangiocarcinoma[Title/Abstract]) AND surgery'
+    gateway = FakeGateway(
+        payload(
+            user_intent="literature_search",
+            entities={"literature_query": query},
+        )
+    )
+    parser = IntentParser(gateway)  # type: ignore[arg-type]
+
+    intent = await parser.parse(
+        task_id="task-query-en",
+        user_message="胆管癌手术治疗进展",
+    )
+
+    assert intent.entities.literature_query == query
+    assert not any("检索式缺少英文关键词" in item for item in intent.assumptions)
+
+
+@pytest.mark.asyncio
+async def test_chinese_query_with_gene_falls_back_to_symbol_search() -> None:
+    """模型把中文主题直接当检索式时，若有基因符号则退化检索，避免零命中。"""
+
+    gateway = FakeGateway(
+        payload(
+            user_intent="literature_search",
+            entities={"gene_symbol": "TP53", "literature_query": "胆管癌手术治疗进展"},
+        )
+    )
+    parser = IntentParser(gateway)  # type: ignore[arg-type]
+
+    intent = await parser.parse(
+        task_id="task-query-cjk-gene",
+        user_message="胆管癌手术治疗进展，重点看 TP53",
+    )
+
+    assert intent.entities.literature_query == "TP53[Title/Abstract]"
+    assert "检索式缺少英文关键词，已退化为基因符号检索" in intent.assumptions
+
+
+@pytest.mark.asyncio
+async def test_chinese_query_without_gene_keeps_text_and_warns() -> None:
+    gateway = FakeGateway(
+        payload(
+            user_intent="literature_search",
+            entities={"literature_query": "胆管癌手术治疗进展"},
+        )
+    )
+    parser = IntentParser(gateway)  # type: ignore[arg-type]
+
+    intent = await parser.parse(
+        task_id="task-query-cjk-only",
+        user_message="胆管癌手术治疗进展",
+    )
+
+    assert intent.entities.literature_query == "胆管癌手术治疗进展"
+    assert "检索式缺少英文关键词，PubMed 可能返回 0 条" in intent.assumptions
+
+
+@pytest.mark.asyncio
+async def test_intent_prompt_requires_english_pubmed_query() -> None:
+    gateway = FakeGateway(
+        payload(user_intent="literature_search", entities={"literature_query": "TP53"})
+    )
+    parser = IntentParser(gateway)  # type: ignore[arg-type]
+
+    await parser.parse(task_id="task-prompt", user_message="TP53 最新文献")
+
+    assert gateway.messages is not None
+    system_prompt = gateway.messages[0].content
+    assert "PubMed-ready English query" in system_prompt
+    assert "Never leave Chinese characters" in system_prompt
+
+
+@pytest.mark.asyncio
+async def test_sequence_request_with_pmid_does_not_ask_for_gene() -> None:
+    """文献已确定时不追问基因名，交给工具从文献内容里解析。"""
+
+    gateway = FakeGateway(
+        payload(
+            user_intent="sequence_retrieval",
+            entities={"pmid": "42196600", "sequence_type": "cdna"},
+        )
+    )
+    parser = IntentParser(gateway)  # type: ignore[arg-type]
+
+    intent = await parser.parse(
+        task_id="task-seq-pmid",
+        user_message="这篇文献里研究的小鼠 cDNA 序列给我",
+    )
+
+    assert intent.clarification_needed is None
+    assert "未指定基因，将从文献 PMID 内容中解析" in intent.assumptions

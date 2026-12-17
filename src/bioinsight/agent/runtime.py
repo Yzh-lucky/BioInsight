@@ -155,6 +155,19 @@ class AgentRuntime:
                     )
                 if resolution.mode == "reuse_evidence":
                     return self._finish_reuse(task, resolution)
+                if resolution.mode == "more_literature":
+                    if resolution.literature_query is None:
+                        return self._finish_clarification(
+                            task,
+                            "上一轮没有可继续的文献检索，请先给出检索主题。",
+                        )
+                    task.steps = self._more_results_steps(
+                        query=resolution.literature_query,
+                        offset=resolution.literature_offset,
+                        limit=resolution.literature_limit or 10,
+                    )
+                    self.task_repository.save(task)
+                    return await self._execute_plan(task, resolved_trace_id, on_event)
 
                 intent = await self.intent_parser.parse(
                     task_id=task_id,
@@ -201,7 +214,7 @@ class AgentRuntime:
                 logger.exception("agent_turn_failed_unexpectedly")
                 issue = RuntimeIssue(
                     code=ErrorCode.INTERNAL_ERROR,
-                    message="agent turn failed unexpectedly",
+                    message="本轮执行失败，已中止；请稍后重试，若持续失败请查看后端日志",
                 )
                 return self._finish_failure(task, issue)
 
@@ -236,6 +249,8 @@ class AgentRuntime:
             sequence_accession=previous.sequence_accession,
             artifacts=list(previous.artifacts),
             evidence=list(previous.evidence),
+            last_literature_query=previous.last_literature_query,
+            literature_next_offset=previous.literature_next_offset,
             status=TaskStatus.RUNNING,
         )
 
@@ -295,6 +310,54 @@ class AgentRuntime:
         )
 
     @staticmethod
+    def _is_empty_literature_search(step: PlanStep, result: ToolResult[Any]) -> bool:
+        if step.tool_name != "search_literature":
+            return False
+        pmids = getattr(result.data, "pmids", None)
+        return isinstance(pmids, list) and not pmids
+
+    async def _broaden_query(self, task: TaskState, step: PlanStep) -> str | None:
+        query = step.arguments.get("query")
+        if not isinstance(query, str) or not query.strip():
+            return None
+        try:
+            widened = await self.planner.broaden_query(
+                task_id=task.task_id,
+                query=query,
+            )
+        except Exception as exc:  # noqa: BLE001 - 放宽检索是尽力而为，失败不能影响本轮收尾
+            logger.warning(
+                "literature_query_broaden_failed",
+                extra={"error_type": type(exc).__name__},
+            )
+            return None
+        return widened if widened != query.strip() else None
+
+    @staticmethod
+    def _more_results_steps(*, query: str, offset: int, limit: int) -> list[PlanStep]:
+        """「再来 N 篇」沿用原检索式，从上一页结束处往后取。"""
+
+        return [
+            PlanStep(
+                step_id="search_more",
+                description=f"Continue the saved literature search from offset {offset}.",
+                tool_name="search_literature",
+                arguments={
+                    "query": query,
+                    "retstart": offset,
+                    "max_results": max(1, min(limit, 25)),
+                },
+            ),
+            PlanStep(
+                step_id="fetch_more",
+                description="Load metadata and abstracts for the next batch of PMIDs.",
+                tool_name="get_article_details",
+                arguments={"pmids": "$search_more.pmids"},
+                depends_on=["search_more"],
+            ),
+        ]
+
+    @staticmethod
     def _pmid_details_plan(intent: ParsedIntent) -> ExecutionPlan | None:
         """PMID 已明确且只要这篇文献时，直接取详情，不再交给 planner 规划检索。
 
@@ -323,6 +386,7 @@ class AgentRuntime:
     ) -> TaskRunResult:
         evidence: list[EvidenceItem] = []
         step_outputs: dict[str, Any] = {}
+        repair_attempted = False
         dependency_problem = self._validate_plan_dependencies(task.steps)
         if dependency_problem is not None:
             self._skip_pending_from(task, 0)
@@ -363,11 +427,14 @@ class AgentRuntime:
                 empty_reference = self._first_empty_reference(step.arguments, step_outputs)
                 if empty_reference is not None:
                     raise _EmptyDependencyOutput(empty_reference)
-            except _EmptyDependencyOutput as exc:
+            except _EmptyDependencyOutput:
                 self._skip_pending_from(task, index)
                 issue = RuntimeIssue(
                     code=ErrorCode.NOT_FOUND,
-                    message=f"upstream tool returned empty output for {exc}",
+                    message=(
+                        "检索没有返回可用记录，本轮没有可展示的结果；"
+                        "可改用更常见的英文关键词或补充主题后重试"
+                    ),
                     step_id=step.step_id,
                 )
                 return self._finish_failure(task, issue, evidence=evidence)
@@ -403,6 +470,29 @@ class AgentRuntime:
                 ),
             )
             task.step_count += 1
+
+            if (
+                result.ok
+                and not repair_attempted
+                and self._is_empty_literature_search(step, result)
+            ):
+                # 检索为空时放宽一次检索式再试，避免关键词过窄直接空手而归
+                repair_attempted = True
+                repaired_query = await self._broaden_query(task, step)
+                if repaired_query is not None:
+                    step.arguments = {**step.arguments, "query": repaired_query}
+                    self.task_repository.save(task)
+                    result = await self.executor.execute(
+                        step.tool_name,
+                        self._resolve_arguments(step.arguments, step_outputs),
+                        ToolContext(
+                            trace_id=trace_id,
+                            session_id=task.session_id,
+                            task_id=task.task_id,
+                            step=task.step_count,
+                        ),
+                    )
+                    task.step_count += 1
 
             if not result.ok:
                 step.status = StepStatus.FAILED
@@ -547,6 +637,7 @@ class AgentRuntime:
                 origin_task_id=task.task_id,
             )
         )
+        self._remember_literature_cursor(task, step, data)
         return [
             EvidenceItem(
                 step_id=step.step_id,
@@ -555,6 +646,26 @@ class AgentRuntime:
                 data=data,
             )
         ]
+
+    @staticmethod
+    def _remember_literature_cursor(
+        task: TaskState,
+        step: PlanStep,
+        data: Any,
+    ) -> None:
+        """记下检索式与下一页起点，供「再来 N 篇」复用。"""
+
+        if step.tool_name != "search_literature":
+            return
+        query = step.arguments.get("query")
+        if isinstance(query, str) and query.strip():
+            task.last_literature_query = query.strip()
+        pmids = getattr(data, "pmids", None)
+        if not isinstance(pmids, list):
+            return
+        retstart = step.arguments.get("retstart", 0)
+        offset = retstart if isinstance(retstart, int) and retstart >= 0 else 0
+        task.literature_next_offset = offset + len(pmids)
 
     @staticmethod
     def _update_task_entities(task: TaskState, data: Any) -> None:

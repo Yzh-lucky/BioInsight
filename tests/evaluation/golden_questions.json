@@ -1,0 +1,20 @@
+[
+  {"id": "pmid-explicit", "question": "PMID 42196600 的文献讲了什么", "expect": {"pmid": "42196600"}},
+  {"id": "pmid-zh-prefix", "question": "PMID为42196600的摘要是什么", "expect": {"pmid": "42196600"}},
+  {"id": "pmid-is", "question": "PMID 是 36961732，给我翻译摘要", "expect": {"pmid": "36961732", "translation": true}},
+  {"id": "pmid-bare", "question": "帮我看看 37123456 这篇", "expect": {"pmid": "37123456"}},
+  {"id": "ordinal-cn", "question": "第二篇文献的作者是谁", "expect": {"article_index": 1}},
+  {"id": "ordinal-arabic", "question": "第3篇的结论呢", "expect": {"article_index": 2}},
+  {"id": "ordinal-last", "question": "最后一篇的期刊是什么", "expect": {"article_index": -1}},
+  {"id": "ordinal-from-end", "question": "倒数第二篇呢", "expect": {"article_index": -2}},
+  {"id": "translation-basic", "question": "把摘要翻译成中文", "expect": {"translation": true}},
+  {"id": "translation-variant", "question": "帮我翻译一下摘要", "expect": {"translation": true}},
+  {"id": "retry-basic", "question": "重试一下", "expect": {"retry": true}},
+  {"id": "retry-variant", "question": "再试一次", "expect": {"retry": true}},
+  {"id": "seq-cdna", "question": "给我人 TP53 的 cDNA 序列", "expect": {"sequence_type": "cdna"}},
+  {"id": "seq-genomic", "question": "TP53 的基因组序列给我", "expect": {"sequence_type": "genomic"}},
+  {"id": "seq-protein", "question": "取一下小鼠 Trp53 的蛋白序列", "expect": {"sequence_type": "protein"}},
+  {"id": "seq-standard-transcript", "question": "标准转录本序列是什么", "expect": {"sequence_type": "cdna"}},
+  {"id": "not-pmid", "question": "TP53 最新文献有哪些", "expect": {"pmid": null}},
+  {"id": "not-ordinal", "question": "第一个基因是什么", "expect": {"article_index": null}}
+]

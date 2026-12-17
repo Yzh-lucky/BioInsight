@@ -78,6 +78,8 @@ async def test_get_single_article_details(settings: Settings) -> None:
     assert "TP53 is a tumor suppressor." in article.abstract
     assert "Loss of TP53 function promotes cancer." in article.abstract
     assert article.source_url == "https://pubmed.ncbi.nlm.nih.gov/12345678/"
+    # 「Journal Article」是泛类型，只保留有信息量的证据类型
+    assert article.publication_types == ["Randomized Controlled Trial"]
 
     esummary_request = next(
         request for request in captured_requests if request.url.path.endswith("/esummary.fcgi")
@@ -155,3 +157,83 @@ async def test_unknown_pmid_is_not_returned(settings: Settings) -> None:
     assert result.ok is True
     assert result.data is not None
     assert [article.pmid for article in result.data] == ["12345678"]
+
+_PMC_XML = """<?xml version="1.0" ?>
+<pmc-articleset>
+  <article>
+    <front>
+      <article-meta>
+        <article-id pub-id-type="pmc">PMC10088355</article-id>
+      </article-meta>
+    </front>
+    <body>
+      <sec><title>Methods</title><p>We enrolled 40 patients with cholangiocarcinoma.</p></sec>
+      <sec><title>Results</title><p>TP53 was mutated in 22 samples.</p></sec>
+    </body>
+  </article>
+</pmc-articleset>
+"""
+
+
+def build_full_text_handler(captured: list[httpx.Request]) -> httpx.MockTransport:
+    esummary = json.loads((FIXTURES / "pubmed_esummary.json").read_text(encoding="utf-8"))
+    efetch = (FIXTURES / "pubmed_efetch.xml").read_text(encoding="utf-8")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        if "idconv" in request.url.path:
+            return httpx.Response(
+                200,
+                json={"records": [{"pmid": "12345678", "pmcid": "PMC10088355"}]},
+            )
+        if request.url.path.endswith("/esummary.fcgi"):
+            return httpx.Response(200, json=esummary)
+        if request.url.path.endswith("/efetch.fcgi"):
+            if request.url.params.get("db") == "pmc":
+                return httpx.Response(200, text=_PMC_XML)
+            return httpx.Response(200, text=efetch)
+        return httpx.Response(404)
+
+    return httpx.MockTransport(handler)
+
+
+@pytest.mark.asyncio
+async def test_full_text_is_skipped_by_default(settings: Settings) -> None:
+    captured: list[httpx.Request] = []
+    tool, client = build_tool(settings, build_full_text_handler(captured))
+
+    async with client:
+        result = await tool.get_article_details(
+            PubMedDetailsInput(pmids=["12345678"]),
+            ToolContext(trace_id="trace-no-full-text"),
+        )
+
+    assert result.ok is True
+    assert result.data is not None
+    assert result.data[0].full_text_sections == []
+    assert not any("idconv" in request.url.path for request in captured)
+
+
+@pytest.mark.asyncio
+async def test_full_text_sections_are_attached_when_requested(settings: Settings) -> None:
+    captured: list[httpx.Request] = []
+    tool, client = build_tool(settings, build_full_text_handler(captured))
+
+    async with client:
+        result = await tool.get_article_details(
+            PubMedDetailsInput(pmids=["12345678"], include_full_text=True),
+            ToolContext(trace_id="trace-full-text"),
+        )
+
+    assert result.ok is True
+    assert result.data is not None
+    article = result.data[0]
+    assert article.pmcid == "PMC10088355"
+    assert [section.title for section in article.full_text_sections] == ["Methods", "Results"]
+    assert "40 patients" in article.full_text_sections[0].text
+    pmc_request = next(
+        request
+        for request in captured
+        if request.url.path.endswith("/efetch.fcgi") and request.url.params.get("db") == "pmc"
+    )
+    assert pmc_request.url.params["id"] == "PMC10088355"

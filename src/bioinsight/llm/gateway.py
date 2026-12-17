@@ -211,6 +211,13 @@ class LLMGateway:
 
     @staticmethod
     def _translate_exception(exc: Exception) -> BioInsightError | None:
+        # 余额不足是账号状态问题，重试只会继续失败，直接给出可操作提示
+        if isinstance(exc, openai.APIStatusError) and exc.status_code == 402:
+            return BioInsightError(
+                ErrorCode.LLM_INSUFFICIENT_BALANCE,
+                "模型账户余额不足，请充值或更换 API Key 后重试",
+                details={"status": 402},
+            )
         if isinstance(exc, openai.APITimeoutError):
             return BioInsightError(ErrorCode.TIMEOUT, "LLM request timed out")
         if isinstance(exc, openai.RateLimitError):
