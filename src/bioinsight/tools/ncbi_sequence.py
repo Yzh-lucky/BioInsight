@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from bioinsight.config import Settings
 from bioinsight.core.errors import ErrorCode
@@ -13,10 +13,33 @@ from bioinsight.domain.models import ToolError as ToolErrorPayload
 from bioinsight.storage.artifacts import ArtifactStore
 from bioinsight.tools.base import ToolContext
 from bioinsight.tools.ncbi_gene import SupportedSpecies
+from bioinsight.tools.ncbi_http import NcbiFetcher
 
 _ACCESSION_PATTERN = re.compile(r"^[A-Z]{2}_\d+\.\d+$")
 _VARIANT_1_PATTERN = re.compile(r"\btranscript variant 1\b", re.IGNORECASE)
 _FASTA_SEQUENCE_PATTERN = re.compile(r"^[A-Za-z*.-]+$")
+# 发现步骤的检索式：基因 ID + RefSeq 来源 + 分子类型，一次限定到候选记录
+_SEARCH_TERMS: dict[SequenceType, str] = {
+    SequenceType.CDNA: "{gene_id}[gene] AND srcdb_refseq[prop] AND biomol_mrna[prop]",
+    SequenceType.GENOMIC: "{gene_id}[gene] AND srcdb_refseq[prop] AND biomol_genomic[prop]",
+    SequenceType.PROTEIN: "{gene_id}[gene] AND srcdb_refseq[prop]",
+}
+_SUMMARY_DB: dict[SequenceType, str] = {
+    SequenceType.CDNA: "nuccore",
+    SequenceType.GENOMIC: "nuccore",
+    SequenceType.PROTEIN: "protein",
+}
+_ACCESSION_PREFIXES: dict[SequenceType, tuple[str, ...]] = {
+    SequenceType.CDNA: ("NM_",),
+    SequenceType.GENOMIC: ("NG_",),
+    SequenceType.PROTEIN: ("NP_",),
+}
+_SOURCE_URL_TEMPLATE: dict[SequenceType, str] = {
+    SequenceType.CDNA: "https://www.ncbi.nlm.nih.gov/nuccore/{accession}",
+    SequenceType.GENOMIC: "https://www.ncbi.nlm.nih.gov/nuccore/{accession}",
+    SequenceType.PROTEIN: "https://www.ncbi.nlm.nih.gov/protein/{accession}",
+}
+_MAX_TRANSCRIPT_CANDIDATES = 100
 
 
 class NCBISequenceInput(BaseModel):
@@ -26,13 +49,6 @@ class NCBISequenceInput(BaseModel):
     species: SupportedSpecies = "human"
     sequence_type: SequenceType = SequenceType.CDNA
     format: Literal["fasta"] = "fasta"
-
-    @field_validator("sequence_type")
-    @classmethod
-    def validate_sequence_type(cls, value: SequenceType) -> SequenceType:
-        if value is not SequenceType.CDNA:
-            raise ValueError("only cDNA RefSeq transcripts are supported")
-        return value
 
 
 @dataclass(frozen=True)
@@ -58,7 +74,10 @@ class _RequestFailure(Exception):
 
 class NCBISequenceTool:
     name = "get_sequence"
-    description = "Fetch a RefSeq transcript FASTA and store it as an artifact."
+    description = (
+        "Fetch a RefSeq FASTA for a gene as cdna (NM_), genomic (NG_) or protein (NP_) "
+        "and store it as an artifact."
+    )
     input_model = NCBISequenceInput
 
     def __init__(
@@ -67,18 +86,25 @@ class NCBISequenceTool:
         *,
         artifact_store: ArtifactStore | None = None,
         client: httpx.AsyncClient | None = None,
-        elink_url: str = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/elink.fcgi",
+        fetcher: NcbiFetcher | None = None,
+        esearch_url: str = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
         esummary_url: str = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi",
         efetch_url: str = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi",
         timeout_seconds: float = 30.0,
     ) -> None:
         self.settings = settings
         self.artifact_store = artifact_store or ArtifactStore(settings.artifact_dir)
-        self.elink_url = elink_url
+        self.esearch_url = esearch_url
         self.esummary_url = esummary_url
         self.efetch_url = efetch_url
-        self.client = client or httpx.AsyncClient(timeout=timeout_seconds)
-        self._owns_client = client is None
+        if fetcher is not None:
+            self.fetcher = fetcher
+            self.client = None
+            self._owns_client = False
+        else:
+            self.client = client or httpx.AsyncClient(timeout=timeout_seconds)
+            self._owns_client = client is None
+            self.fetcher = NcbiFetcher(self.client)
 
     async def run(
         self,
@@ -93,41 +119,52 @@ class NCBISequenceTool:
         context: ToolContext,
     ) -> ToolResult[SequenceArtifact]:
         del context
+        sequence_type = arguments.sequence_type
+        summary_db = _SUMMARY_DB[sequence_type]
         try:
-            link_payload = await self._get_json(
-                self.elink_url,
+            # ELink 的 gene→nuccore 链接接口已不再返回 linksetdbs，发现步骤改用 ESearch
+            search_payload = await self._get_json(
+                self.esearch_url,
                 {
-                    "dbfrom": "gene",
-                    "db": "nuccore",
-                    "id": arguments.gene_id,
-                    "linkname": "gene_nuccore_refseqrna",
+                    "db": summary_db,
+                    "term": _SEARCH_TERMS[sequence_type].format(gene_id=arguments.gene_id),
+                    "retmax": str(_MAX_TRANSCRIPT_CANDIDATES),
                     "retmode": "json",
                     **self._credentials(),
                 },
             )
-            nuccore_ids = self._parse_link_ids(link_payload)
-            if not nuccore_ids:
+            record_ids = self._parse_search_ids(search_payload)
+            if not record_ids:
                 return self._failure(
                     ErrorCode.NOT_FOUND,
-                    "No RefSeq transcript links were found for the gene",
+                    self._not_found_message(sequence_type),
+                    suggestions=[
+                        "确认 Gene ID 是否正确",
+                        "用 resolve_gene 重新解析基因后再取序列",
+                        "可以改用 cdna / genomic / protein 中的其他类型重试",
+                    ],
                 )
 
             summary_payload = await self._get_json(
                 self.esummary_url,
                 {
-                    "db": "nuccore",
-                    "id": ",".join(nuccore_ids),
+                    "db": summary_db,
+                    "id": ",".join(record_ids),
                     "retmode": "json",
                     **self._credentials(),
                 },
             )
-            candidates = self._parse_candidates(summary_payload, nuccore_ids)
-            selected = self._select_transcript(candidates)
+            candidates = self._parse_candidates(
+                summary_payload,
+                record_ids,
+                _ACCESSION_PREFIXES[sequence_type],
+            )
+            selected = self._select_candidate(candidates, sequence_type)
 
             fasta_text = await self._get_text(
                 self.efetch_url,
                 {
-                    "db": "nuccore",
+                    "db": summary_db,
                     "id": selected.accession,
                     "rettype": "fasta",
                     "retmode": "text",
@@ -141,11 +178,13 @@ class NCBISequenceTool:
             )
             artifact = SequenceArtifact(
                 accession=selected.accession,
-                sequence_type=SequenceType.CDNA,
+                sequence_type=sequence_type,
                 species=arguments.species,
                 length=sequence_length,
                 artifact_path=metadata.path,
-                source_url=f"https://www.ncbi.nlm.nih.gov/nuccore/{selected.accession}",
+                source_url=_SOURCE_URL_TEMPLATE[sequence_type].format(
+                    accession=selected.accession
+                ),
                 checksum=metadata.checksum,
                 retrieved_at=metadata.modified_at,
             )
@@ -156,6 +195,14 @@ class NCBISequenceTool:
                 exc.message,
                 suggestions=exc.suggestions,
             )
+
+    @staticmethod
+    def _not_found_message(sequence_type: SequenceType) -> str:
+        return {
+            SequenceType.CDNA: "No RefSeq mRNA transcript was found for the gene",
+            SequenceType.GENOMIC: "No RefSeq gene-region (NG_) record was found for the gene",
+            SequenceType.PROTEIN: "No RefSeq protein (NP_) record was found for the gene",
+        }[sequence_type]
 
     def _credentials(self) -> dict[str, str]:
         params = {
@@ -193,7 +240,7 @@ class NCBISequenceTool:
 
     async def _get_response(self, url: str, params: dict[str, str]) -> httpx.Response:
         try:
-            response = await self.client.get(url, params=params)
+            response = await self.fetcher.get(url, params=params)
         except httpx.TimeoutException as exc:
             raise _RequestFailure(ErrorCode.TIMEOUT, "NCBI sequence request timed out") from exc
         except httpx.RequestError as exc:
@@ -220,50 +267,48 @@ class NCBISequenceTool:
         return response
 
     @staticmethod
-    def _parse_link_ids(payload: dict[str, Any]) -> list[str]:
-        linksets = payload.get("linksets")
-        if not isinstance(linksets, list):
+    def _parse_search_ids(payload: dict[str, Any]) -> list[str]:
+        """读取 ESearch 返回的 nuccore UID 列表。
+
+        检索式已经限定 RefSeq mRNA，所以 idlist 就是候选转录本；结构缺失或 id
+        非数字属于上游响应异常，直接报 UPSTREAM_UNAVAILABLE 而不是「没有转录本」。
+        """
+
+        result = payload.get("esearchresult")
+        if not isinstance(result, dict):
             raise _RequestFailure(
                 ErrorCode.UPSTREAM_UNAVAILABLE,
-                "NCBI ELink response is missing linksets",
+                "NCBI ESearch response is missing esearchresult",
             )
-        ids: list[str] = []
-        for linkset in linksets:
-            if not isinstance(linkset, dict):
-                continue
-            linksetdbs = linkset.get("linksetdbs")
-            if not isinstance(linksetdbs, list):
-                continue
-            for linkdb in linksetdbs:
-                if not isinstance(linkdb, dict):
-                    continue
-                if linkdb.get("linkname") != "gene_nuccore_refseqrna":
-                    continue
-                raw_links = linkdb.get("links", [])
-                if not isinstance(raw_links, list):
-                    continue
-                ids.extend(str(link_id) for link_id in raw_links)
+        raw_ids = result.get("idlist")
+        if not isinstance(raw_ids, list):
+            raise _RequestFailure(
+                ErrorCode.UPSTREAM_UNAVAILABLE,
+                "NCBI ESearch response contains an invalid id list",
+            )
+        ids = [str(value) for value in raw_ids]
         if any(value.isdigit() is False for value in ids):
             raise _RequestFailure(
                 ErrorCode.UPSTREAM_UNAVAILABLE,
-                "NCBI ELink response contains invalid nuccore IDs",
+                "NCBI ESearch response contains invalid nuccore IDs",
             )
         return list(dict.fromkeys(ids))
 
     @staticmethod
     def _parse_candidates(
         payload: dict[str, Any],
-        nuccore_ids: list[str],
+        record_ids: list[str],
+        prefixes: tuple[str, ...],
     ) -> list[_TranscriptCandidate]:
         result = payload.get("result")
         if not isinstance(result, dict):
             raise _RequestFailure(
                 ErrorCode.UPSTREAM_UNAVAILABLE,
-                "NCBI nuccore summary is missing result",
+                "NCBI sequence summary is missing result",
             )
         candidates: list[_TranscriptCandidate] = []
-        for nuccore_id in nuccore_ids:
-            entry = result.get(nuccore_id)
+        for record_id in record_ids:
+            entry = result.get(record_id)
             if not isinstance(entry, dict):
                 continue
             accession = entry.get("accessionversion")
@@ -272,9 +317,11 @@ class NCBISequenceTool:
                 continue
             if _ACCESSION_PATTERN.fullmatch(accession) is None:
                 continue
+            if not accession.startswith(prefixes):
+                continue
             candidates.append(
                 _TranscriptCandidate(
-                    nuccore_id=nuccore_id,
+                    nuccore_id=record_id,
                     accession=accession,
                     title=title.strip(),
                 )
@@ -282,25 +329,29 @@ class NCBISequenceTool:
         return candidates
 
     @staticmethod
-    def _select_transcript(candidates: list[_TranscriptCandidate]) -> _TranscriptCandidate:
-        mrna_candidates = [
-            candidate for candidate in candidates if candidate.accession.startswith("NM_")
-        ]
-        if not mrna_candidates:
+    def _select_candidate(
+        candidates: list[_TranscriptCandidate],
+        sequence_type: SequenceType,
+    ) -> _TranscriptCandidate:
+        if not candidates:
             raise _RequestFailure(
                 ErrorCode.NOT_FOUND,
-                "No curated RefSeq mRNA transcript was found",
+                f"No curated RefSeq {sequence_type.value} record was found",
             )
 
+        if sequence_type is not SequenceType.CDNA:
+            # 基因组/蛋白按 ESearch 的相关性顺序取第一条，避免在无明确版本号时反复澄清
+            return candidates[0]
+
         variant_1_candidates = [
-            candidate for candidate in mrna_candidates if _VARIANT_1_PATTERN.search(candidate.title)
+            candidate for candidate in candidates if _VARIANT_1_PATTERN.search(candidate.title)
         ]
         if variant_1_candidates:
             return min(variant_1_candidates, key=_accession_sort_key)
-        if len(mrna_candidates) == 1:
-            return mrna_candidates[0]
+        if len(candidates) == 1:
+            return candidates[0]
 
-        suggestions = [f"{candidate.accession}: {candidate.title}" for candidate in mrna_candidates]
+        suggestions = [f"{candidate.accession}: {candidate.title}" for candidate in candidates]
         raise _RequestFailure(
             ErrorCode.AMBIGUOUS_ENTITY,
             "Canonical RefSeq transcript could not be determined",
@@ -347,7 +398,7 @@ class NCBISequenceTool:
 
     async def aclose(self) -> None:
         if self._owns_client:
-            await self.client.aclose()
+            await self.fetcher.aclose()
 
 
 def _accession_sort_key(candidate: _TranscriptCandidate) -> tuple[int, int]:

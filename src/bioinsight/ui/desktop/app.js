@@ -1,23 +1,77 @@
-const API_BASE = '';
+﻿const API_BASE = '';
+const TASK_IN_FLIGHT = new Set(['queued', 'running']);
+
 const state = {
   sessionId: null,
-  taskId: null,
-  messages: [],
-  latestPayload: null,
-  taskState: null,
-  trace: null,
-  busy: false,
   activeTab: 'evidence',
-  sessionStatus: null,
   sessions: [],
   historyLoading: false,
   historyError: null,
   historyRequestId: 0,
   pendingDeleteSessionId: null,
   deleteConfirmReturnFocus: null,
-  taskTitleText: null,
+  historyMenu: null,
   drafts: {},
+  // sessionId -> 会话视图；每个会话的任务状态、消息、事件流彼此独立
+  buckets: new Map(),
 };
+
+function createBucket(sessionId) {
+  return {
+    sessionId,
+    messages: [],
+    latestPayload: null,
+    taskId: null,
+    taskState: null,
+    trace: null,
+    status: null,
+    taskTitleText: null,
+    unread: false,
+    stream: null,
+  };
+}
+
+function bucketFor(sessionId) {
+  if (!sessionId) return null;
+  let bucket = state.buckets.get(sessionId);
+  if (!bucket) {
+    bucket = createBucket(sessionId);
+    state.buckets.set(sessionId, bucket);
+  }
+  return bucket;
+}
+
+function activeBucket() {
+  return bucketFor(state.sessionId);
+}
+
+function activeMessages() {
+  return activeBucket()?.messages || [];
+}
+
+function activePayload() {
+  return activeBucket()?.latestPayload || null;
+}
+
+function activeTaskId() {
+  return activeBucket()?.taskId || null;
+}
+
+function activeTaskState() {
+  return activeBucket()?.taskState || null;
+}
+
+function activeTrace() {
+  return activeBucket()?.trace || null;
+}
+
+function isSessionBusy(bucket) {
+  return Boolean(bucket && TASK_IN_FLIGHT.has(bucket.status));
+}
+
+function isActiveBusy() {
+  return isSessionBusy(activeBucket());
+}
 
 const els = {
   appWindow: document.getElementById('appWindow'),
@@ -30,12 +84,8 @@ const els = {
   menuFocusInput: document.getElementById('menuFocusInput'),
   menuToggleTransparency: document.getElementById('menuToggleTransparency'),
   transparencyState: document.getElementById('transparencyState'),
-  menuAbout: document.getElementById('menuAbout'),
   sessionTitle: document.getElementById('sessionTitle'),
   sessionMeta: document.getElementById('sessionMeta'),
-  taskTitle: document.getElementById('taskTitle'),
-  taskBadges: document.getElementById('taskBadges'),
-  copyTaskButton: document.getElementById('copyTaskButton'),
   messageList: document.getElementById('messageList'),
   conversationScroll: document.getElementById('conversationScroll'),
   scrollBottomButton: document.getElementById('scrollBottomButton'),
@@ -75,6 +125,12 @@ const els = {
   windowClose: document.getElementById('windowClose'),
 };
 
+// 历史会话列表是可滚动容器，会把行内浮层裁掉，删除菜单改为挂到此处用视口坐标定位
+const historyMenuLayer = document.createElement('div');
+historyMenuLayer.className = 'history-menu-layer';
+historyMenuLayer.hidden = true;
+document.body.appendChild(historyMenuLayer);
+
 class ApiError extends Error {
   constructor(code, message, retryable = false, status = 0) {
     super(message);
@@ -108,11 +164,15 @@ function shortId(value, length = 10) {
   return text.length > length ? `${text.slice(0, length)}…` : text;
 }
 
+function currentLocale() {
+  return window.i18n ? window.i18n.getLocale() : 'zh-CN';
+}
+
 function formatTime(value) {
-  if (!value) return '时间未知';
+  if (!value) return tr('app.time.unknown');
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
-  return new Intl.DateTimeFormat('zh-CN', {
+  return new Intl.DateTimeFormat(currentLocale(), {
     year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit',
     hour12: false,
@@ -135,7 +195,7 @@ async function requestJSON(path, options = {}) {
       },
     });
   } catch (error) {
-    throw new ApiError('NETWORK_ERROR', `无法连接 BioInsight API：${error.message}`, true, 0);
+    throw new ApiError('NETWORK_ERROR', tr('app.toast.network', { message: error.message }), true, 0);
   }
   let payload = null;
   try {
@@ -147,7 +207,7 @@ async function requestJSON(path, options = {}) {
     const detail = payload?.error || {};
     throw new ApiError(
       detail.code || `HTTP_${response.status}`,
-      detail.message || `API 请求失败：${response.status}`,
+      detail.message || tr('app.toast.requestFailed', { status: response.status }),
       Boolean(detail.retryable),
       response.status,
     );
@@ -164,7 +224,7 @@ function showToast(message) {
 
 async function copyText(text, label) {
   if (!text) {
-    showToast(`${label}尚不可用`);
+    showToast(tr('app.copy.unavailable', { label }));
     return;
   }
   try {
@@ -179,47 +239,50 @@ async function copyText(text, label) {
     document.execCommand('copy');
     area.remove();
   }
-  showToast(`${label}已复制`);
+  showToast(tr('app.copy.copied', { label }));
 }
 
 function updateSessionUi() {
   if (!state.sessionId) {
-    els.sessionTitle.textContent = '正在建立会话';
-    els.sessionMeta.textContent = '连接 BioInsight API';
+    els.sessionTitle.textContent = tr('app.session.establishing');
+    els.sessionMeta.textContent = tr('app.session.connecting');
     return;
   }
+  const bucket = activeBucket();
   const summary = state.sessions.find((item) => item.session_id === state.sessionId);
-  const title = state.taskTitleText || summary?.title || '当前会话已建立';
+  const title = bucket?.taskTitleText
+    || summary?.title
+    || (bucket?.taskId ? tr('app.session.established') : tr('app.session.newTaskTitle'));
   els.sessionTitle.textContent = title;
-  const status = state.sessionStatus;
-  const statusLabel = TASK_BADGES[status]?.[0];
+  const status = bucket?.status;
   // 任务状态已在任务标题处展示，会话卡片只保留进行中的即时状态，避免重复「已完成」
-  const activeStatus = ['created', 'running', 'waiting_for_clarification'].includes(status);
-  if (state.taskId && activeStatus) {
-    els.sessionMeta.textContent = statusLabel || '任务处理中';
+  const activeStatus = ['created', 'queued', 'running', 'waiting_for_clarification'].includes(status);
+  if (bucket?.taskId && activeStatus) {
+    els.sessionMeta.textContent = taskBadgeLabel(status) || tr('app.session.processing');
   } else if (summary?.message_count) {
-    els.sessionMeta.textContent = `${summary.message_count} 条消息 · 可继续追问`;
-  } else if (state.taskId) {
-    els.sessionMeta.textContent = '可继续追问';
+    els.sessionMeta.textContent = tr('app.session.messages', { count: summary.message_count });
+  } else if (bucket?.taskId) {
+    els.sessionMeta.textContent = tr('app.session.followUp');
   } else {
-    els.sessionMeta.textContent = '等待第一个研究问题';
+    els.sessionMeta.textContent = tr('app.session.waitingFirst');
   }
 }
 
 
 function formatHistoryTime(value) {
-  if (!value) return '时间未知';
+  if (!value) return tr('app.time.unknown');
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
+  const locale = currentLocale();
   const now = new Date();
   const sameDay = date.toDateString() === now.toDateString();
   if (sameDay) {
-    return new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }).format(date);
+    return new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit', hour12: false }).format(date);
   }
   if (date.getFullYear() === now.getFullYear()) {
-    return new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(date);
+    return new Intl.DateTimeFormat(locale, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(date);
   }
-  return new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
+  return new Intl.DateTimeFormat(locale, { year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
 }
 
 function historyAnswerStatus(task) {
@@ -253,7 +316,7 @@ function historyMessagesFromDetail(detail) {
         role: 'assistant',
         payload: historyPayloadFromTask(task, message),
         taskId: message.task_id || task?.task_id || '',
-        completedAt: formatTime(message.created_at),
+        completedAt: message.created_at,
       };
     }
     return {
@@ -264,102 +327,249 @@ function historyMessagesFromDetail(detail) {
   });
 }
 
-function syncSessionFromHistory(detail) {
+function hydrateBucketFromDetail(detail) {
   const tasks = Array.isArray(detail?.tasks) ? detail.tasks : [];
   const messages = historyMessagesFromDetail(detail);
   const latestTask = tasks.length ? tasks[tasks.length - 1] : null;
   const latestAssistant = [...messages].reverse().find((message) => message.role === 'assistant');
-  state.sessionId = detail.session_id;
-  state.messages = messages;
-  state.taskState = latestTask;
-  state.taskId = latestTask?.task_id || latestAssistant?.taskId || null;
-  state.latestPayload = latestAssistant?.payload || null;
-  state.trace = null;
-  state.taskTitleText = detail.title || '新的研究问题';
-  state.sessionStatus = latestTask?.status || null;
-  updateTaskHeader(detail.title || '新的研究问题', state.latestPayload);
+  const bucket = bucketFor(detail.session_id);
+  bucket.messages = messages;
+  bucket.taskState = latestTask;
+  bucket.taskId = latestTask?.task_id || latestAssistant?.taskId || null;
+  bucket.latestPayload = latestAssistant?.payload || null;
+  bucket.trace = null;
+  bucket.taskTitleText = detail.title || null;
+  bucket.status = latestTask?.status || null;
+  bucket.unread = false;
+  return bucket;
+}
+
+// 切换会话只换视图，不动任何会话自己的任务与事件流
+function showSession(sessionId) {
+  state.sessionId = sessionId;
+  const bucket = bucketFor(sessionId);
+  if (bucket) bucket.unread = false;
+  updateSessionUi();
   renderMessages();
   renderInspector();
-  renderTraceEmpty();
+  if (bucket?.trace) renderTrace();
+  else renderTraceEmpty();
   updateContextAndStatus();
   setInspectorTab('evidence');
-  syncSendButtonState();
+  syncComposerLock();
+  renderSessionHistory();
+}
+
+// 侧栏状态条：本地任务状态优先，其次是服务端记录的最近任务
+function sessionIndicator(session) {
+  const bucket = state.buckets.get(session.session_id);
+  const status = bucket?.status || null;
+  if (status === 'queued') return 'is-queued';
+  if (status === 'running' || status === 'created') return 'is-running';
+  if (status === 'failed') return 'is-failed';
+  if (status === 'waiting_for_clarification') return 'is-waiting';
+  if (bucket?.unread) return 'is-unread';
+  if (!bucket && TASK_IN_FLIGHT.has(session.latest_task_status)) return 'is-running';
+  return '';
+}
+
+function refreshSessionIndicator(sessionId) {
+  const session = state.sessions.find((item) => item.session_id === sessionId);
+  const row = session
+    ? els.historyList?.querySelector(`[data-session-row="${sessionId}"]`)
+    : null;
+  const bar = row?.querySelector('.session-state');
+  if (!session || !bar) {
+    renderSessionHistory();
+    return;
+  }
+  const indicator = sessionIndicator(session);
+  bar.className = indicator ? `session-state ${indicator}` : 'session-state';
 }
 
 function renderSessionHistory() {
   if (!els.historyList) return;
+  detachHistoryMenu();
   const sessions = Array.isArray(state.sessions) ? state.sessions : [];
   els.historyCount.textContent = String(sessions.length);
   if (state.historyLoading && !sessions.length) {
-    els.historyList.innerHTML = '<div class="history-empty history-loading">正在加载历史会话…</div>';
+    els.historyList.innerHTML = `<div class="history-empty history-loading">${escapeHtml(tr('app.history.loading'))}</div>`;
     return;
   }
   if (state.historyError && !sessions.length) {
     els.historyList.innerHTML = `
       <div class="history-empty history-error">
-        <strong>历史会话加载失败</strong>
-        <span>${escapeHtml(state.historyError.message || '历史服务暂不可用')}</span>
-        <button class="history-retry" type="button" data-history-action="retry">重试</button>
+        <strong>${escapeHtml(tr('app.history.failed'))}</strong>
+        <span>${escapeHtml(state.historyError.message || tr('app.history.unavailable'))}</span>
+        <button class="history-retry" type="button" data-history-action="retry">${escapeHtml(tr('app.history.retry'))}</button>
       </div>`;
     return;
   }
   if (!sessions.length) {
-    els.historyList.innerHTML = '<div class="history-empty">暂无更早会话</div>';
+    els.historyList.innerHTML = `<div class="history-empty">${escapeHtml(tr('app.history.empty'))}</div>`;
     return;
   }
   els.historyList.innerHTML = sessions.map((session) => {
     const active = session.session_id === state.sessionId;
     const count = Number(session.message_count || 0);
-    const meta = `${formatHistoryTime(session.updated_at)} · ${count} 条消息`;
+    const meta = `${formatHistoryTime(session.updated_at)} · ${tr('app.history.count', { count })}`;
     const disabled = state.historyLoading ? ' disabled' : '';
+    const indicator = sessionIndicator(session);
     return `
-      <div class="session-row history-row${active ? ' active' : ''}" data-history-row>
+      <div class="session-row history-row${active ? ' active' : ''}" data-history-row data-session-row="${escapeAttribute(session.session_id)}">
         <button class="history-open" type="button" data-session-id="${escapeAttribute(session.session_id)}"${active ? ' aria-current="page"' : ''}${disabled}>
-          <span class="session-state"></span>
+          <span class="session-state${indicator ? ` ${indicator}` : ''}"></span>
           <span class="session-copy">
-            <span class="session-title">${escapeHtml(session.title || '新的研究问题')}</span>
+            <span class="session-title">${escapeHtml(session.title || tr('app.session.newTaskTitle'))}</span>
             <span class="session-meta">${escapeHtml(meta)}</span>
           </span>
         </button>
         <details class="history-more">
-          <summary aria-label="更多操作" title="更多操作"${state.historyLoading ? ' aria-disabled="true"' : ''}>
+          <summary aria-label="${escapeAttribute(tr('app.history.more'))}" title="${escapeAttribute(tr('app.history.more'))}"${state.historyLoading ? ' aria-disabled="true"' : ''}>
             <svg class="icon"><use href="#i-more"></use></svg>
           </summary>
           <div class="history-menu-popover glass-grain">
-            <button class="history-delete" type="button" aria-label="删除会话" data-delete-session-id="${escapeAttribute(session.session_id)}"${disabled}>删除</button>
+            <button class="history-menu-action" type="button" data-rename-session-id="${escapeAttribute(session.session_id)}"${disabled}>${escapeHtml(tr('app.history.rename'))}</button>
+            <button class="history-menu-action" type="button" data-copy-task-id="${escapeAttribute(session.latest_task_id || '')}"${session.latest_task_id && !state.historyLoading ? '' : ' disabled'}>${escapeHtml(tr('app.history.copyTaskId'))}</button>
+            <button class="history-menu-action history-delete" type="button" aria-label="${escapeAttribute(tr('app.history.deleteSession'))}" data-delete-session-id="${escapeAttribute(session.session_id)}"${disabled}>${escapeHtml(tr('app.history.delete'))}</button>
           </div>
         </details>
-      </div>`;
+      </div>
+      ${renderSessionRename(session)}`;
   }).join('');
+}
+
+function renderSessionRename(session) {
+  const id = escapeAttribute(session.session_id);
+  return `
+    <div class="session-rename" data-rename-panel="${id}" hidden>
+      <textarea class="session-rename-input" rows="1" maxlength="120" spellcheck="false"
+        placeholder="${escapeAttribute(tr('app.history.renamePlaceholder'))}"
+        aria-label="${escapeAttribute(tr('app.history.rename'))}" data-rename-input="${id}">${escapeHtml(session.title || '')}</textarea>
+      <div class="session-rename-actions">
+        <button class="session-rename-btn" type="button" data-rename-cancel="${id}">${escapeHtml(tr('app.history.renameCancel'))}</button>
+        <button class="session-rename-btn is-primary" type="button" data-rename-commit="${id}">${escapeHtml(tr('app.history.renameConfirm'))}</button>
+      </div>
+    </div>`;
+}
+
+// 输入框随内容长高，1 行起步、3 行封顶，超出后框内滚动
+const RENAME_INPUT_MIN = 32;
+const RENAME_INPUT_MAX = 68;
+
+function autoGrowRenameInput(input) {
+  input.style.height = 'auto';
+  const next = Math.min(Math.max(input.scrollHeight + 2, RENAME_INPUT_MIN), RENAME_INPUT_MAX);
+  input.style.height = `${next}px`;
+}
+
+function syncRenameActions(panel) {
+  const input = panel?.querySelector('.session-rename-input');
+  const commit = panel?.querySelector('[data-rename-commit]');
+  if (!input || !commit) return;
+  commit.disabled = !input.value.trim();
+}
+
+function openSessionRename(sessionId) {
+  const panel = document.querySelector(`[data-rename-panel="${sessionId}"]`);
+  if (!panel) return;
+  closeHistoryMenus();
+  panel.hidden = false;
+  const input = panel.querySelector('.session-rename-input');
+  if (input) {
+    input.value = state.sessions?.find((item) => item.session_id === sessionId)?.title || '';
+    autoGrowRenameInput(input);
+    syncRenameActions(panel);
+    input.focus();
+    input.select();
+  }
+}
+
+function closeSessionRename(sessionId) {
+  const panel = document.querySelector(`[data-rename-panel="${sessionId}"]`);
+  if (panel) panel.hidden = true;
+}
+
+async function commitSessionRename(sessionId) {
+  const panel = document.querySelector(`[data-rename-panel="${sessionId}"]`);
+  const input = panel?.querySelector('.session-rename-input');
+  const title = (input?.value || '').trim();
+  if (!input) return;
+  const commit = panel?.querySelector('[data-rename-commit]');
+  if (!title) {
+    input.focus();
+    return;
+  }
+  input.disabled = true;
+  if (commit) commit.disabled = true;
+  try {
+    const saved = await requestJSON(`/sessions/${sessionId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title }),
+    });
+    const target = state.sessions?.find((item) => item.session_id === sessionId);
+    if (target) target.title = saved.title || title;
+    // 会话视图里缓存了任务标题，重命名后要一起更新
+    const bucket = state.buckets.get(sessionId);
+    if (bucket) bucket.taskTitleText = saved.title || title;
+    renderSessionHistory();
+    updateSessionUi();
+    showToast(tr('app.history.renamed'));
+  } catch (error) {
+    input.disabled = false;
+    if (commit) commit.disabled = false;
+    input.focus();
+    showToast(error.message || tr('app.history.renameFailed'));
+  }
 }
 
 function closeHistoryMenus() {
   document.querySelectorAll('.history-more[open]').forEach((menu) => menu.removeAttribute('open'));
+  detachHistoryMenu();
 }
 
-function positionHistoryMenu(menu) {
+function detachHistoryMenu() {
+  const active = state.historyMenu;
+  if (!active) return;
+  state.historyMenu = null;
+  const { menu, popover } = active;
+  popover.classList.remove('history-menu-portaled');
+  popover.removeAttribute('style');
+  if (menu.isConnected) menu.appendChild(popover);
+  if (!historyMenuLayer.childElementCount) historyMenuLayer.hidden = true;
+}
+
+function attachHistoryMenu(menu) {
   const popover = menu.querySelector('.history-menu-popover');
-  if (!popover) return;
-  menu.classList.remove('popover-up');
-  const listRect = els.historyList.getBoundingClientRect();
-  const menuRect = menu.getBoundingClientRect();
-  const needed = (popover.offsetHeight || 44) + 8;
-  const spaceBelow = listRect.bottom - menuRect.bottom;
-  const spaceAbove = menuRect.top - listRect.top;
-  // 列表底部空间不足时，删除菜单改为在会话项上方展开，避免被滚动容器裁切
-  if (spaceBelow < needed && spaceAbove > spaceBelow) {
-    menu.classList.add('popover-up');
-  }
+  const summary = menu.querySelector('summary');
+  if (!popover || !summary) return;
+  detachHistoryMenu();
+  historyMenuLayer.hidden = false;
+  historyMenuLayer.appendChild(popover);
+  popover.classList.add('history-menu-portaled');
+  const anchor = summary.getBoundingClientRect();
+  const width = popover.offsetWidth;
+  const height = popover.offsetHeight;
+  const gap = 4;
+  const margin = 8;
+  // 视口内定位：优先向下展开，底部放不下就翻到上方，最后夹紧到可视区域
+  let top = anchor.bottom + gap;
+  if (top + height > window.innerHeight - margin) top = anchor.top - gap - height;
+  top = Math.max(margin, Math.min(top, window.innerHeight - margin - height));
+  const left = Math.min(Math.max(margin, anchor.right - width), window.innerWidth - margin - width);
+  popover.style.top = `${Math.round(top)}px`;
+  popover.style.left = `${Math.round(left)}px`;
+  state.historyMenu = { menu, popover };
 }
 
 function openDeleteConfirm(sessionId) {
-  if (!sessionId || state.busy || state.historyLoading) return;
+  if (!sessionId || state.historyLoading) return;
   const session = state.sessions.find((item) => item.session_id === sessionId);
-  const title = session?.title || '该会话';
+  const title = session?.title || tr('app.session.untitled');
   state.pendingDeleteSessionId = sessionId;
   state.deleteConfirmReturnFocus = document.activeElement;
   closeHistoryMenus();
-  els.deleteConfirmMessage.textContent = `“${title}”将从历史列表中移除，相关消息、证据和任务记录会被删除。此操作不可撤销。`;
+  els.deleteConfirmMessage.textContent = tr('app.delete.message', { title });
   els.deleteConfirmModal.hidden = false;
   requestAnimationFrame(() => els.cancelDeleteButton.focus());
 }
@@ -381,28 +591,35 @@ async function confirmDeleteSession() {
 }
 
 async function deleteSession(sessionId) {
-  if (!sessionId || state.busy || state.historyLoading) return;
+  if (!sessionId || state.historyLoading) return;
   closeHistoryMenus();
+  const bucket = state.buckets.get(sessionId);
+  if (bucket && isSessionBusy(bucket)) await cancelTask(bucket.taskId);
+  closeTaskStream(bucket);
+  state.buckets.delete(sessionId);
   state.historyLoading = true;
   renderSessionHistory();
   try {
     await requestJSON(`/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE' });
     const wasCurrent = state.sessionId === sessionId;
     const loaded = await loadSessions({ quiet: true });
-    if (!loaded) throw state.historyError || new ApiError('HISTORY_RELOAD_FAILED', '删除后无法刷新会话历史', true);
+    if (!loaded) throw state.historyError || new ApiError('HISTORY_RELOAD_FAILED', tr('app.history.reloadFailed'), true);
     if (wasCurrent) {
       if (state.sessions.length) {
         const opened = await openSession(state.sessions[0].session_id, { quiet: true });
-        if (!opened) throw state.historyError || new ApiError('SESSION_LOAD_FAILED', '删除后无法打开剩余会话', true);
+        if (!opened) throw state.historyError || new ApiError('SESSION_LOAD_FAILED', tr('app.history.reopenFailed'), true);
       } else {
         await createSession({ quiet: true });
-        if (!state.sessionId) throw new ApiError('SESSION_CREATE_FAILED', '删除后无法创建新会话', true);
+        if (!state.sessionId) throw new ApiError('SESSION_CREATE_FAILED', tr('app.history.recreateFailed'), true);
       }
     }
     delete state.drafts[sessionId];
-    showToast('会话已删除');
+    showToast(tr('app.history.deleted'));
   } catch (error) {
-    showToast(`删除失败 [${error.code || 'ERROR'}]：${error.message || '请稍后重试'}`);
+    showToast(tr('app.history.deleteFailed', {
+      code: error.code || 'ERROR',
+      message: error.message || tr('app.history.retryHint'),
+    }));
   } finally {
     state.historyLoading = false;
     renderSessionHistory();
@@ -420,7 +637,7 @@ async function loadSessions({ quiet = true } = {}) {
     return true;
   } catch (error) {
     state.historyError = error;
-    if (!quiet) showToast(`历史会话加载失败：${error.code || 'ERROR'}`);
+    if (!quiet) showToast(tr('app.history.loadFailed', { code: error.code || 'ERROR' }));
     return false;
   } finally {
     state.historyLoading = false;
@@ -429,8 +646,16 @@ async function loadSessions({ quiet = true } = {}) {
 }
 
 async function openSession(sessionId, { quiet = false } = {}) {
-  if (!sessionId || state.busy) return false;
+  if (!sessionId) return false;
   saveComposerDraft(state.sessionId);
+  const cached = state.buckets.get(sessionId);
+  // 已经打开过的会话直接用本地视图，切回来不会把正在跑的回答刷掉
+  if (cached && (cached.messages.length || cached.taskId)) {
+    showSession(sessionId);
+    restoreComposerDraft(sessionId);
+    if (!quiet) showToast(tr('app.history.switched'));
+    return true;
+  }
   const requestId = ++state.historyRequestId;
   state.historyLoading = true;
   state.historyError = null;
@@ -438,14 +663,16 @@ async function openSession(sessionId, { quiet = false } = {}) {
   try {
     const detail = await requestJSON(`/sessions/${encodeURIComponent(sessionId)}`);
     if (requestId !== state.historyRequestId) return false;
-    syncSessionFromHistory(detail);
+    hydrateBucketFromDetail(detail);
+    resumeBucketTask(detail.session_id);
+    showSession(detail.session_id);
     restoreComposerDraft(detail.session_id);
-    if (!quiet) showToast('已切换会话');
+    if (!quiet) showToast(tr('app.history.switched'));
     return true;
   } catch (error) {
     if (requestId === state.historyRequestId) {
       state.historyError = error;
-      if (!quiet) showToast(`会话加载失败：${error.code || 'ERROR'}`);
+      if (!quiet) showToast(tr('app.history.openFailed', { code: error.code || 'ERROR' }));
     }
     return false;
   } finally {
@@ -457,21 +684,47 @@ async function openSession(sessionId, { quiet = false } = {}) {
 }
 
 
+// 输入框随内容增高；超过 8 行后固定高度，改为框内滚动
+function syncComposerHeight() {
+  const input = els.promptInput;
+  const maxHeight = parseFloat(getComputedStyle(input).maxHeight) || 0;
+  input.style.height = 'auto';
+  const contentHeight = input.scrollHeight;
+  const clamped = maxHeight ? Math.min(contentHeight, maxHeight) : contentHeight;
+  input.style.height = `${clamped}px`;
+  input.style.overflowY = maxHeight && contentHeight > maxHeight ? 'auto' : 'hidden';
+}
+
 function syncSendButtonState() {
-  const ready = !state.busy && Boolean(state.sessionId) && Boolean(els.promptInput.value.trim());
+  syncComposerHeight();
+  const ready = !isActiveBusy() && Boolean(state.sessionId) && Boolean(els.promptInput.value.trim());
   els.sendButton.disabled = !ready;
   // 空输入/无会话/发送中显示静默态，有内容时才点亮为主色
   els.sendButton.classList.toggle('is-ready', ready);
 }
 
-function setBusy(busy) {
-  state.busy = busy;
+// 输入区只跟随「当前会话」：别的会话正在执行不影响这里继续提问，也不影响切换
+function syncComposerLock() {
+  const busy = isActiveBusy();
   els.composer.classList.toggle('is-busy', busy);
   els.promptInput.disabled = busy || !state.sessionId;
+  els.composerHint.textContent = busy ? tr('app.composer.busy') : tr('app.composer.hint');
   syncSendButtonState();
-  els.newSessionButton.disabled = busy;
-  els.menuNewSession.disabled = busy;
-  els.composerHint.textContent = busy ? 'Agent 正在检索并核验来源…' : 'Enter 发送 · Shift+Enter 换行';
+}
+
+// 语言切换后重建所有由 JS 渲染的文案，静态节点由 i18n.apply 处理
+function relocalizeApp() {
+  const scroll = els.conversationScroll;
+  const previousTop = scroll ? scroll.scrollTop : 0;
+  updateSessionUi();
+  renderSessionHistory();
+  renderMessages();
+  renderInspector();
+  if (activeTrace()) renderTrace();
+  else renderTraceEmpty();
+  updateContextAndStatus();
+  syncComposerLock();
+  if (scroll) requestAnimationFrame(() => { scroll.scrollTop = previousTop; });
 }
 
 function setInspectorTab(tab) {
@@ -486,7 +739,8 @@ function setInspectorTab(tab) {
 }
 
 function syncComposerScroll() {
-  // 输入框高度固定，只露出最后一行；更早的内容向上隐藏，滚动位置钉在底部
+  // 先按内容重算高度，再把滚动位置钉到底部露出最新一行
+  syncComposerHeight();
   els.promptInput.scrollTop = els.promptInput.scrollHeight;
 }
 
@@ -560,34 +814,36 @@ function setupDesktopChrome() {
   const bridge = window.bioinsightDesktop;
   if (!bridge) return;
   document.body.classList.add('is-desktop');
+  let maximized = false;
   const controls = [
-    [els.windowMinimize, () => bridge.minimize(), '最小化'],
-    [els.windowMaximize, () => bridge.toggleMaximize(), '最大化'],
-    [els.windowClose, () => bridge.close(), '关闭'],
+    [els.windowMinimize, () => bridge.minimize(), 'app.window.minimize'],
+    [els.windowMaximize, () => bridge.toggleMaximize(), 'app.window.maximize'],
+    [els.windowClose, () => bridge.close(), 'app.window.close'],
   ];
-  for (const [button, action, label] of controls) {
+  for (const [button, action, labelKey] of controls) {
     if (!button) continue;
     button.disabled = false;
     button.removeAttribute('title');
-    button.setAttribute('aria-label', label);
+    button.setAttribute('aria-label', tr(labelKey));
     button.addEventListener('click', action);
   }
+  const syncMaximizeLabel = () => {
+    if (!els.windowMaximize) return;
+    els.windowMaximize.setAttribute('aria-label', tr(maximized ? 'app.window.restore' : 'app.window.maximize'));
+  };
   if (typeof bridge.onMaximizedChange === 'function') {
-    bridge.onMaximizedChange((maximized) => {
-      if (!els.windowMaximize) return;
-      els.windowMaximize.setAttribute('aria-label', maximized ? '还原' : '最大化');
+    bridge.onMaximizedChange((next) => {
+      maximized = Boolean(next);
+      syncMaximizeLabel();
     });
   }
+  document.addEventListener('localechange', syncMaximizeLabel);
 }
 
 async function init() {
   setupDesktopChrome();
-  if (window.GlowBorder && els.appWindow) {
-    const radius = parseFloat(getComputedStyle(els.appWindow).borderTopLeftRadius) || 16;
-    window.GlowBorder.mount(els.appWindow, { borderRadius: radius });
-  }
   if (window.RippleButton) {
-    window.RippleButton.init('.command-button, .send-button, .prompt-shortcut, .toolbar-button, .trace-action, .download-button');
+    window.RippleButton.init('.command-button, .send-button, .prompt-shortcut, .trace-action, .download-button');
   }
   setupGlassSurfaces();
   bindEvents();
@@ -605,10 +861,10 @@ async function init() {
   try {
     await requestJSON('/health');
     const historyLoaded = await loadSessions({ quiet: true });
-    if (!historyLoaded) throw state.historyError || new ApiError('HISTORY_LOAD_FAILED', '无法加载会话历史', true);
+    if (!historyLoaded) throw state.historyError || new ApiError('HISTORY_LOAD_FAILED', tr('app.history.loadFailedInit'), true);
     if (state.sessions.length) {
       const opened = await openSession(state.sessions[0].session_id, { quiet: true });
-      if (!opened) throw state.historyError || new ApiError('SESSION_LOAD_FAILED', '无法打开最近会话', true);
+      if (!opened) throw state.historyError || new ApiError('SESSION_LOAD_FAILED', tr('app.history.openFailedInit'), true);
     } else {
       await createSession({ quiet: true });
       if (!state.sessionId) return;
@@ -617,35 +873,41 @@ async function init() {
     els.promptInput.focus();
   } catch (error) {
     renderServiceError(error);
-    setBusy(false);
+    syncComposerLock();
   }
 }
 
 const TASK_BADGES = {
-  created: ['已创建', 'info', 'i-info'],
-  running: ['执行中', 'info', 'i-clock'],
-  waiting_for_clarification: ['等待澄清', 'warning', 'i-alert'],
-  completed: ['已完成', 'success', 'i-check'],
-  failed: ['执行失败', 'warning', 'i-alert'],
-  cancelled: ['已取消', 'warning', 'i-alert'],
+  created: ['app.task.created', 'info', 'i-info'],
+  queued: ['app.task.queued', 'info', 'i-clock'],
+  running: ['app.task.running', 'info', 'i-clock'],
+  waiting_for_clarification: ['app.task.waiting_clarification', 'warning', 'i-alert'],
+  completed: ['app.task.completed', 'success', 'i-check'],
+  failed: ['app.task.failed', 'warning', 'i-alert'],
+  cancelled: ['app.task.cancelled', 'warning', 'i-alert'],
 };
 
 const ANSWER_BADGES = {
-  complete: ['证据完整', 'success', 'i-check'],
-  partial: ['部分结果', 'warning', 'i-alert'],
-  failed: ['回答失败', 'warning', 'i-alert'],
-  no_evidence: ['无可用证据', 'warning', 'i-info'],
+  complete: ['app.answer.complete', 'success', 'i-check'],
+  partial: ['app.answer.partial', 'warning', 'i-alert'],
+  failed: ['app.answer.failed', 'warning', 'i-alert'],
+  no_evidence: ['app.answer.no_evidence', 'warning', 'i-info'],
 };
 
-const ANSWER_STATUS_LABELS = {
-  complete: '完整',
-  partial: '部分',
-  failed: '失败',
-  no_evidence: '无证据',
+const ANSWER_STATUS_KEYS = {
+  complete: 'app.answerStatus.complete',
+  partial: 'app.answerStatus.partial',
+  failed: 'app.answerStatus.failed',
+  no_evidence: 'app.answerStatus.no_evidence',
 };
+
+function taskBadgeLabel(value) {
+  const entry = TASK_BADGES[value];
+  return entry ? tr(entry[0]) : '';
+}
 
 function answerStatusLabel(value) {
-  return ANSWER_STATUS_LABELS[value] || '—';
+  return ANSWER_STATUS_KEYS[value] ? tr(ANSWER_STATUS_KEYS[value]) : '—';
 }
 
 function badge(label, tone, iconName) {
@@ -653,11 +915,11 @@ function badge(label, tone, iconName) {
 }
 
 function statusBadges(payload) {
-  const task = TASK_BADGES[payload?.status] || ['已完成', 'info', 'i-info'];
+  const task = TASK_BADGES[payload?.status] || TASK_BADGES.completed;
   const answer = ANSWER_BADGES[payload?.answer_status];
   return [
-    badge(task[0], task[1], task[2]),
-    answer ? badge(answer[0], answer[1], answer[2]) : '',
+    badge(tr(task[0]), task[1], task[2]),
+    answer ? badge(tr(answer[0]), answer[1], answer[2]) : '',
   ].join('');
 }
 
@@ -731,57 +993,59 @@ function renderMarkdown(text, taskId, citations = []) {
       const citation = citations[index];
       if (!citation?.key) return match;
       const target = evidenceDomId(taskId, citation.key);
-      return `<button class="citation-link" type="button" data-evidence-target="${escapeAttribute(target)}" aria-label="查看引用 ${indexText}">${indexText}</button>`;
+      return `<button class="citation-link" type="button" data-evidence-target="${escapeAttribute(target)}" aria-label="${escapeAttribute(tr('app.citations.view', { index: indexText }))}">${indexText}</button>`;
     });
   }
   return html;
 }
 
 function renderWelcome() {
+  const prompts = [1, 2, 3].map((index) => `
+        <button class="welcome-prompt" type="button" data-prompt-key="app.welcome.p${index}.prompt"><strong>${escapeHtml(tr(`app.welcome.p${index}.title`))}</strong><span>${escapeHtml(tr(`app.welcome.p${index}.note`))}</span></button>`).join('');
   els.messageList.innerHTML = `
     <section class="welcome-state">
       <div class="welcome-copy">
         <span class="welcome-mark"><img class="brand-mark" src="assets/brand-mark.png" alt="" aria-hidden="true"></span>
-        <h2>从一个可核验的问题开始。</h2>
-        <p>BioInsight 会把自然语言问题转成受约束的 PubMed 与 NCBI 检索，并把回答、来源和可下载序列整理在同一个研究记录中。</p>
+        <h2>${escapeHtml(tr('app.welcome.title'))}</h2>
+        <p>${escapeHtml(tr('app.welcome.body'))}</p>
         <div class="welcome-tags">
-          <span class="welcome-tag primary">PMID 可核验</span>
+          <span class="welcome-tag primary">${escapeHtml(tr('app.welcome.tag1'))}</span>
           <span class="welcome-tag">RefSeq accession</span>
-          <span class="welcome-tag">FASTA 下载</span>
-          <span class="welcome-tag">多轮上下文</span>
+          <span class="welcome-tag">${escapeHtml(tr('app.welcome.tag3'))}</span>
+          <span class="welcome-tag">${escapeHtml(tr('app.welcome.tag4'))}</span>
         </div>
       </div>
       <div class="welcome-prompts">
-        <h3>可以这样开始</h3>
-        <button class="welcome-prompt" type="button" data-prompt="查询人类 TP53 的最新文献，并获取标准转录本序列。"><strong>TP53 文献 + 序列</strong><span>组合检索文献和 canonical cDNA</span></button>
-        <button class="welcome-prompt" type="button" data-prompt="帮我找最近 90 天关于 CRISPR 脱靶检测的 5 篇文献。"><strong>CRISPR 脱靶检测</strong><span>检索近期 PubMed 文献</span></button>
-        <button class="welcome-prompt" type="button" data-prompt="查询小鼠 Trp53 的 canonical cDNA 序列和近期文献。"><strong>小鼠 Trp53</strong><span>切换物种并获取同源序列</span></button>
+        <h3>${escapeHtml(tr('app.welcome.prompts'))}</h3>
+        ${prompts}
       </div>
     </section>`;
 }
 
 function renderServiceError(error) {
   const code = error?.code || 'NETWORK_ERROR';
-  const message = error?.message || '服务暂不可用。';
+  const message = error?.message || tr('app.service.unavailable');
   els.messageList.innerHTML = `
     <section class="service-state">
       <div class="service-state-card">
-        <h2>暂时无法连接检索服务</h2>
+        <h2>${escapeHtml(tr('app.service.title'))}</h2>
         <p><code>${escapeHtml(code)}</code>：${escapeHtml(message)}</p>
-        <p>请确认 FastAPI 已启动，然后重试连接。页面不会展示凭据、异常堆栈或私有提示词。</p>
-        <button class="command-button" id="retryConnection" type="button" style="margin-top:14px">重试连接</button>
+        <p>${escapeHtml(tr('app.service.body'))}</p>
+        <button class="command-button" id="retryConnection" type="button" style="margin-top:14px">${escapeHtml(tr('app.service.retry'))}</button>
       </div>
     </section>`;
 }
 
 function renderMessages() {
   hideScrollBottomButton();
-  if (!state.messages.length) {
+  const messages = activeMessages();
+  if (!messages.length) {
     renderWelcome();
     syncMessageRail();
+    syncConversationFade();
     return;
   }
-  els.messageList.innerHTML = state.messages.map((message, index) => {
+  els.messageList.innerHTML = messages.map((message, index) => {
     if (message.role === 'user') {
       return `
         <section class="turn user-turn" data-message-index="${index}">
@@ -797,12 +1061,12 @@ function renderMessages() {
             <header class="assistant-report-head">
               <div class="assistant-identity">
                 <span class="assistant-mark"><img class="brand-mark" src="assets/brand-mark.png" alt="" aria-hidden="true"></span>
-                <div><strong>BioInsight</strong><span>正在检索文献与序列并核验来源</span></div>
+                <div><strong>BioInsight</strong><span>${escapeHtml(tr('app.message.retrieving'))}</span></div>
               </div>
-              <span class="paper-meta">${escapeHtml(message.startedAt || '')}</span>
+              <span class="paper-meta">${escapeHtml(message.startedAt ? formatTime(message.startedAt) : '')}</span>
             </header>
             <div class="assistant-report-body">
-              <div class="loading-lines" aria-label="正在加载"><div class="loading-line"></div><div class="loading-line"></div><div class="loading-line"></div></div>
+              <div class="loading-lines" aria-label="${escapeAttribute(tr('app.message.loading'))}"><div class="loading-line"></div><div class="loading-line"></div><div class="loading-line"></div></div>
             </div>
           </article>
         </section>`;
@@ -811,6 +1075,7 @@ function renderMessages() {
   }).join('');
   requestAnimationFrame(() => {
     els.conversationScroll.scrollTop = els.conversationScroll.scrollHeight;
+    syncConversationFade();
   });
   syncMessageRail();
 }
@@ -819,20 +1084,20 @@ function renderAssistantReport(message, index) {
   const payload = message.payload || {};
   const taskId = String(message.taskId || payload.task_id || '');
   const identitySubtitle = payload.status === 'failed'
-    ? '本轮错误与恢复建议'
+    ? tr('app.message.errorAdvice')
     : payload.status === 'waiting_for_clarification'
-      ? '需要补充信息'
-      : '基于已保存证据生成';
+      ? tr('app.message.needsInfo')
+      : tr('app.message.basedOnEvidence');
   const notices = [];
   if (payload.clarification_needed) {
     notices.push(`<div class="notice warning"><svg class="icon"><use href="#i-alert"></use></svg><span>${escapeHtml(payload.clarification_needed)}</span></div>`);
   }
   for (const error of payload.errors || []) {
-    const suffix = error.retryable ? ' · 可重试' : '';
-    notices.push(`<div class="notice error"><svg class="icon"><use href="#i-alert"></use></svg><span>[${escapeHtml(error.code || 'ERROR')}] ${escapeHtml(error.message || '未知错误')}${suffix}</span></div>`);
+    const suffix = error.retryable ? tr('app.message.retryable') : '';
+    notices.push(`<div class="notice error"><svg class="icon"><use href="#i-alert"></use></svg><span>[${escapeHtml(error.code || 'ERROR')}] ${escapeHtml(error.message || tr('app.message.unknownError'))}${suffix}</span></div>`);
   }
   if (!payload.answer && payload.status === 'failed' && !(payload.errors || []).length) {
-    notices.push('<div class="notice error"><svg class="icon"><use href="#i-alert"></use></svg><span>本轮任务未返回可用回答。</span></div>');
+    notices.push(`<div class="notice error"><svg class="icon"><use href="#i-alert"></use></svg><span>${escapeHtml(tr('app.message.noAnswer'))}</span></div>`);
   }
   const answer = renderMarkdown(payload.answer, taskId, payload.citations || []);
   return `
@@ -844,7 +1109,7 @@ function renderAssistantReport(message, index) {
             <div><strong>BioInsight</strong><span>${escapeHtml(identitySubtitle)}</span></div>
           </div>
           <div class="paper-meta">
-            <span>${escapeHtml(message.completedAt || '')}</span>
+            <span>${escapeHtml(message.completedAt ? formatTime(message.completedAt) : '')}</span>
           </div>
         </header>
         <div class="assistant-report-body">
@@ -884,7 +1149,7 @@ const reducedMotionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)
 
 function railMessages() {
   // 只有用户发送的消息对应刻度，助手回答不单独占用刻度
-  return state.messages.filter((message) => message.role === 'user');
+  return activeMessages().filter((message) => message.role === 'user');
 }
 
 function layoutMessageRail() {
@@ -896,6 +1161,8 @@ function layoutMessageRail() {
   railState.height = height;
   els.messageRail.style.top = `${top}px`;
   els.messageRail.style.height = `${height}px`;
+  // 对话面板居中后，刻度轨改用面板左边缘定位，保持面板内 16px 内距
+  els.messageRail.style.left = `${Math.round(scrollRect.left - paneRect.left + 16)}px`;
   if (railState.previewIndex >= 0) positionRailPreview(railState.previewIndex);
 }
 
@@ -916,6 +1183,13 @@ function syncScrollBottomButton() {
   if (!container || !els.scrollBottomButton) return;
   const distance = container.scrollHeight - container.scrollTop - container.clientHeight;
   els.scrollBottomButton.classList.toggle('visible', distance > 24);
+}
+
+/* 顶部渐隐层只在内容真的滚出视口后出现，停在顶部时内容保持完全清晰 */
+function syncConversationFade() {
+  const container = els.conversationScroll;
+  if (!container || !els.centerPane) return;
+  els.centerPane.classList.toggle('is-scrolled', container.scrollTop > 8);
 }
 
 function railSpacing(count) {
@@ -1022,6 +1296,7 @@ function updateCurrentRailTick() {
     tickIndex = Math.min(railState.pinnedIndex, railState.ticks.length - 1);
   } else {
     const turns = container.querySelectorAll('.turn[data-message-index]');
+    const messages = activeMessages();
     const topEdge = container.getBoundingClientRect().top + 8;
     let messageIndex = 0;
     turns.forEach((turn) => {
@@ -1029,8 +1304,8 @@ function updateCurrentRailTick() {
         messageIndex = Number(turn.dataset.messageIndex);
       }
     });
-    for (let i = 0; i <= messageIndex && i < state.messages.length; i += 1) {
-      if (state.messages[i].role === 'user') tickIndex += 1;
+    for (let i = 0; i <= messageIndex && i < messages.length; i += 1) {
+      if (messages[i].role === 'user') tickIndex += 1;
     }
     if (tickIndex < 0) tickIndex = 0;
     if (tickIndex >= railState.ticks.length) tickIndex = railState.ticks.length - 1;
@@ -1114,15 +1389,16 @@ function stripRailMarkdown(text) {
 }
 
 function railPreviewData(tickIndex) {
+  const messages = activeMessages();
   const users = railMessages();
   const message = users[tickIndex];
   const userText = message?.content || '';
   // 刻度只对应用户消息，预览里补充该轮之后的助手回答
   let assistant = null;
-  const start = state.messages.indexOf(message);
+  const start = messages.indexOf(message);
   if (start >= 0) {
-    for (let i = start + 1; i < state.messages.length; i += 1) {
-      const candidate = state.messages[i];
+    for (let i = start + 1; i < messages.length; i += 1) {
+      const candidate = messages[i];
       if (candidate.role === 'user') break;
       if (candidate.role === 'assistant' && !candidate.loading) {
         assistant = candidate;
@@ -1132,15 +1408,17 @@ function railPreviewData(tickIndex) {
   }
   const answer = assistant?.payload?.answer || '';
   const lines = String(answer).split('\n').map((line) => stripRailMarkdown(line)).filter(Boolean);
-  const title = lines[0] || (assistant ? '已保存本轮回答' : '等待助手回复');
+  const title = lines[0] || (assistant ? tr('app.rail.savedAnswer') : tr('app.rail.waitingAnswer'));
   let summary = lines.slice(1).join(' ');
   if (!summary) {
     summary = assistant
-      ? (ANSWER_STATUS_LABELS[assistant.payload?.answer_status] ? `回答完整度：${ANSWER_STATUS_LABELS[assistant.payload?.answer_status]}` : '本轮回答暂无更多摘要')
-      : '发送问题后将生成回答。';
+      ? (assistant.payload?.answer_status
+        ? tr('app.rail.completeness', { status: answerStatusLabel(assistant.payload.answer_status) })
+        : tr('app.rail.noMore'))
+      : tr('app.rail.promptHint');
   }
   return {
-    user: userText.trim() || '（空消息）',
+    user: userText.trim() || tr('app.rail.emptyUser'),
     title,
     summary,
   };
@@ -1236,7 +1514,7 @@ function railJumpTo(tickIndex) {
   const users = railMessages();
   const message = users[tickIndex];
   if (!message) return;
-  const messageIndex = state.messages.indexOf(message);
+  const messageIndex = activeMessages().indexOf(message);
   if (messageIndex < 0) return;
   const turn = els.conversationScroll.querySelector(`.turn[data-message-index="${messageIndex}"]`);
   if (!turn) return;
@@ -1268,10 +1546,32 @@ function flattenEvidence(payload) {
   const values = [];
   for (const item of payload?.evidence || []) {
     const data = item?.data;
-    if (Array.isArray(data)) values.push(...data.filter((value) => value && typeof value === 'object'));
-    else if (data && typeof data === 'object') values.push(data);
+    const origin = {
+      originTaskId: item?.origin_task_id || null,
+      retrievedAt: item?.retrieved_at || null,
+    };
+    if (Array.isArray(data)) {
+      values.push(
+        ...data
+          .filter((value) => value && typeof value === 'object')
+          .map((value) => ({ ...value, ...origin })),
+      );
+    } else if (data && typeof data === 'object') {
+      values.push({ ...data, ...origin });
+    }
   }
   return values;
+}
+
+function evidenceOriginLabel(article, taskId) {
+  if (!article.originTaskId) return null;
+  if (!taskId || article.originTaskId === taskId) {
+    return { text: tr('app.evidence.currentTurn'), inherited: false };
+  }
+  return {
+    text: tr('app.evidence.inherited', { time: formatTime(article.retrievedAt) }),
+    inherited: true,
+  };
 }
 
 function citationForArticle(citations, article) {
@@ -1285,10 +1585,10 @@ function citationForArtifact(citations, artifact) {
 function renderCitationRow(citations) {
   if (!citations.length) return '';
   const items = citations.slice(0, 6).map((citation) => {
-    const identifier = citation.accession || citation.pmid || citation.identifier || '来源';
-    return `<span class="inline-source"><span class="status-dot"></span>${escapeHtml(identifier)} · ${escapeHtml(citation.source || '来源')}</span>`;
+    const identifier = citation.accession || citation.pmid || citation.identifier || tr('app.source.unknown');
+    return `<span class="inline-source"><span class="status-dot"></span>${escapeHtml(identifier)} · ${escapeHtml(citation.source || tr('app.source.unknown'))}</span>`;
   }).join('');
-  return `<div class="inline-citation-row"><strong>本轮引用</strong>${items}</div>`;
+  return `<div class="inline-citation-row"><strong>${escapeHtml(tr('app.citations.inline'))}</strong>${items}</div>`;
 }
 
 function renderArticles(payload, taskId) {
@@ -1300,28 +1600,36 @@ function renderArticles(payload, taskId) {
     const sourceUrl = safeUrl(article.source_url);
     const abstract = String(article.abstract || '').trim();
     const abstractAvailable = Boolean(article.abstract_available) && Boolean(abstract);
+    const origin = evidenceOriginLabel(article, taskId);
+    const originChip = origin
+      ? `<span class="record-origin${origin.inherited ? ' is-inherited' : ''}">${escapeHtml(origin.text)}</span>`
+      : '';
+    const publicationTypes = Array.isArray(article.publication_types)
+      ? article.publication_types.filter((value) => typeof value === 'string' && value.trim()).slice(0, 3)
+      : [];
     return `
       <li class="record-row" id="${escapeAttribute(domId)}">
         <span class="record-index">${index + 1}</span>
         <div class="record-content">
-          <div class="record-topline"><span class="source-label">PubMed</span><span class="record-ident">PMID ${escapeHtml(article.pmid)}</span></div>
+          <div class="record-topline"><span class="source-label">PubMed</span><span class="record-ident">PMID ${escapeHtml(article.pmid)}</span>${originChip}</div>
           <h4 class="record-title">${escapeHtml(article.title)}</h4>
           <div class="record-meta">
             ${article.journal ? `<span>${escapeHtml(article.journal)}</span><span>·</span>` : ''}
             ${article.publication_date ? `<span>${escapeHtml(article.publication_date)}</span><span>·</span>` : ''}
+            ${publicationTypes.map((type) => `<span class="record-pubtype">${escapeHtml(type)}</span>`).join('')}
             ${article.doi ? `<span class="mono">DOI ${escapeHtml(article.doi)}</span><span>·</span>` : ''}
-            <span>${abstractAvailable ? '摘要可用' : '摘要不可用'}</span>
+            <span>${abstractAvailable ? escapeHtml(tr('app.evidence.abstractAvailable')) : escapeHtml(tr('app.evidence.abstractUnavailable'))}</span>
           </div>
-          ${abstractAvailable ? `<details class="brief-abstract"><summary>查看摘要</summary><p>${escapeHtml(abstract)}</p></details>` : ''}
+          ${abstractAvailable ? `<details class="brief-abstract"><summary>${escapeHtml(tr('app.evidence.viewAbstract'))}</summary><p>${escapeHtml(abstract)}</p></details>` : ''}
         </div>
         <div class="record-actions">
-          ${sourceUrl ? `<a class="text-action" href="${escapeAttribute(sourceUrl)}" target="_blank" rel="noopener noreferrer"><svg class="icon"><use href="#i-external"></use></svg>打开 PubMed</a>` : ''}
+          ${sourceUrl ? `<a class="text-action" href="${escapeAttribute(sourceUrl)}" target="_blank" rel="noopener noreferrer"><svg class="icon"><use href="#i-external"></use></svg>${escapeHtml(tr('app.evidence.openPubMed'))}</a>` : ''}
         </div>
       </li>`;
   }).join('');
   return `
     <section class="results-section">
-      <div class="results-title-row"><h3>文献证据</h3><span class="results-count">${articles.length} 条文献 · PubMed</span></div>
+      <div class="results-title-row"><h3>${escapeHtml(tr('app.evidence.articles'))}</h3><span class="results-count">${escapeHtml(tr('app.evidence.articlesCount', { count: articles.length }))}</span></div>
       <ol class="record-list">${rows}</ol>
     </section>`;
 }
@@ -1344,30 +1652,30 @@ function renderArtifacts(payload, taskId) {
     const sequenceType = String(artifact.sequence_type || 'cdna').toLowerCase() === 'cdna' ? 'cDNA' : String(artifact.sequence_type || '—').toUpperCase();
     const length = Number.isFinite(Number(artifact.length)) ? `${Number(artifact.length).toLocaleString('en-US')} bp` : '—';
     const checksum = String(artifact.checksum || '');
-    const checksumShort = checksum.length > 18 ? `${checksum.slice(0, 18)}…` : checksum || '未提供';
+    const checksumShort = checksum.length > 18 ? `${checksum.slice(0, 18)}…` : checksum || tr('app.evidence.missing');
     const artifactId = artifactDownloadId(artifact);
     const filename = String(artifact.artifact_path || `${artifact.accession || 'sequence'}.fasta`).split(/[\\/]/).pop();
     return `
       <div class="artifact-row" id="${escapeAttribute(domId)}">
         <div class="artifact-title-row">
-          <div class="artifact-name"><span class="accession">${escapeHtml(artifact.accession || '未知序列')}</span><span class="artifact-tag">${escapeHtml(sequenceType)}</span></div>
-          <button class="download-button" type="button" data-artifact-id="${escapeAttribute(artifactId)}" data-artifact-name="${escapeAttribute(filename)}"><svg class="icon"><use href="#i-download"></use></svg><span class="ripple-text">下载 FASTA</span></button>
+          <div class="artifact-name"><span class="accession">${escapeHtml(artifact.accession || tr('app.evidence.unknownSequence'))}</span><span class="artifact-tag">${escapeHtml(sequenceType)}</span></div>
+          <button class="download-button" type="button" data-artifact-id="${escapeAttribute(artifactId)}" data-artifact-name="${escapeAttribute(filename)}"><svg class="icon"><use href="#i-download"></use></svg><span class="ripple-text">${escapeHtml(tr('app.evidence.download'))}</span></button>
         </div>
         <div class="artifact-inline-meta">
-          <span><b>物种</b> ${escapeHtml(artifact.species || '—')}</span>
-          <span><b>类型</b> ${escapeHtml(sequenceType)}</span>
-          <span><b>长度</b> ${escapeHtml(length)}</span>
-          <span><b>校验</b> ${escapeHtml(checksumShort)}</span>
+          <span><b>${escapeHtml(tr('app.evidence.species'))}</b> ${escapeHtml(artifact.species || '—')}</span>
+          <span><b>${escapeHtml(tr('app.evidence.type'))}</b> ${escapeHtml(sequenceType)}</span>
+          <span><b>${escapeHtml(tr('app.evidence.length'))}</b> ${escapeHtml(length)}</span>
+          <span><b>${escapeHtml(tr('app.evidence.checksum'))}</b> ${escapeHtml(checksumShort)}</span>
         </div>
         <div class="provenance-line">
-          <span>来源：NCBI RefSeq · 检索于 ${escapeHtml(formatTime(artifact.retrieved_at))}</span>
-          ${sourceUrl ? `<a href="${escapeAttribute(sourceUrl)}" target="_blank" rel="noopener noreferrer">查看来源记录</a>` : ''}
+          <span>${escapeHtml(tr('app.evidence.provenance', { time: formatTime(artifact.retrieved_at) }))}</span>
+          ${sourceUrl ? `<a href="${escapeAttribute(sourceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(tr('app.evidence.viewSource'))}</a>` : ''}
         </div>
       </div>`;
   }).join('');
   return `
     <section class="results-section">
-      <div class="results-title-row"><h3>序列 artifact</h3><span class="results-count">${artifacts.length} 个 FASTA · NCBI RefSeq</span></div>
+      <div class="results-title-row"><h3>${escapeHtml(tr('app.evidence.artifactTitle'))}</h3><span class="results-count">${escapeHtml(tr('app.evidence.artifactCount', { count: artifacts.length }))}</span></div>
       ${rows}
     </section>`;
 }
@@ -1376,21 +1684,21 @@ function renderInspectorEmpty() {
   els.traceTabCount.textContent = '—';
   els.evidenceInspector.innerHTML = `
     <section class="inspector-section">
-      <div class="inspector-section-head"><h3>本轮概览</h3><span>等待</span></div>
-      <div class="inspector-empty"><strong>等待本轮检索</strong>发送问题后，这里会汇总引用来源、会话上下文与序列 artifact。</div>
+      <div class="inspector-section-head"><h3>${escapeHtml(tr('app.overview.title'))}</h3><span>${escapeHtml(tr('app.overview.waiting'))}</span></div>
+      <div class="inspector-empty"><strong>${escapeHtml(tr('app.overview.waitingTitle'))}</strong>${escapeHtml(tr('app.overview.waitingBody'))}</div>
     </section>
     <details class="inspector-details">
-      <summary>来源策略</summary>
+      <summary>${escapeHtml(tr('app.source.policy'))}</summary>
       <ul class="context-list">
-        <li><svg class="icon"><use href="#i-check"></use></svg>PMID、DOI 与 accession 只来自工具证据</li>
-        <li><svg class="icon"><use href="#i-check"></use></svg>回答引用由后端确定性渲染</li>
-        <li><svg class="icon"><use href="#i-shield"></use></svg>不展示密钥、堆栈或私有思维链</li>
+        <li><svg class="icon"><use href="#i-check"></use></svg>${escapeHtml(tr('app.source.policy1'))}</li>
+        <li><svg class="icon"><use href="#i-check"></use></svg>${escapeHtml(tr('app.source.policy2'))}</li>
+        <li><svg class="icon"><use href="#i-shield"></use></svg>${escapeHtml(tr('app.source.policy3'))}</li>
       </ul>
     </details>`;
 }
 
 function renderInspector() {
-  const payload = state.latestPayload;
+  const payload = activePayload();
   if (!payload) {
     renderInspectorEmpty();
     return;
@@ -1398,17 +1706,18 @@ function renderInspector() {
   const citations = payload.citations || [];
   const articles = flattenEvidence(payload).filter((item) => item.pmid && item.title);
   const artifacts = payload.artifacts || [];
-  const task = state.taskState;
+  const task = activeTaskState();
+  const taskId = activeTaskId();
   els.evidenceTabCount.textContent = String(citations.length || articles.length + artifacts.length);
   const evidenceItems = citations.map((citation) => {
-    const identifier = citation.accession || citation.pmid || citation.identifier || '来源';
-    const target = state.taskId ? evidenceDomId(state.taskId, citation.key) : '';
+    const identifier = citation.accession || citation.pmid || citation.identifier || tr('app.source.unknown');
+    const target = taskId ? evidenceDomId(taskId, citation.key) : '';
     return `
       <button class="evidence-item" type="button" data-evidence-key="${escapeAttribute(citation.key || '')}" data-evidence-target="${escapeAttribute(target)}">
         <span class="evidence-key">${escapeHtml(citation.key || '—')}</span>
         <span class="evidence-copy">
           <strong>${escapeHtml(identifier)}</strong>
-          <span>${escapeHtml(citation.source || '来源')}${citation.doi ? ` · DOI ${escapeHtml(citation.doi)}` : ''}<br>${escapeHtml(formatTime(citation.retrieved_at))} · 已验证</span>
+          <span>${escapeHtml(citation.source || tr('app.source.unknown'))}${citation.doi ? ` · DOI ${escapeHtml(citation.doi)}` : ''}<br>${escapeHtml(formatTime(citation.retrieved_at))} · ${escapeHtml(tr('app.source.verified'))}</span>
         </span>
       </button>`;
   }).join('');
@@ -1416,32 +1725,32 @@ function renderInspector() {
   if (task) {
     if (task.active_gene) contextRows.push(`<li><svg class="icon"><use href="#i-dna"></use></svg>active_gene：${escapeHtml(task.active_gene)}</li>`);
     if (task.species) contextRows.push(`<li><svg class="icon"><use href="#i-user"></use></svg>species：${escapeHtml(task.species)}</li>`);
-    if (task.pmids?.length) contextRows.push(`<li><svg class="icon"><use href="#i-book"></use></svg>pmids：${escapeHtml(task.pmids.length)} 条记录</li>`);
+    if (task.pmids?.length) contextRows.push(`<li><svg class="icon"><use href="#i-book"></use></svg>pmids：${escapeHtml(tr('app.source.pmidRecords', { count: task.pmids.length }))}</li>`);
     if (task.selected_pmid) contextRows.push(`<li><svg class="icon"><use href="#i-check"></use></svg>selected_pmid：${escapeHtml(task.selected_pmid)}</li>`);
     if (task.sequence_accession) contextRows.push(`<li><svg class="icon"><use href="#i-sequence"></use></svg>sequence_accession：${escapeHtml(task.sequence_accession)}</li>`);
   }
   if (!contextRows.length) {
-    contextRows.push('<li><svg class="icon"><use href="#i-info"></use></svg>任务状态已保存，暂未返回结构化实体。</li>');
+    contextRows.push(`<li><svg class="icon"><use href="#i-info"></use></svg>${escapeHtml(tr('app.source.noEntities'))}</li>`);
   }
   const counts = [];
-  if (articles.length) counts.push(`${articles.length} 篇文献`);
-  if (artifacts.length) counts.push(`${artifacts.length} 个序列`);
+  if (articles.length) counts.push(tr('app.overview.articles', { count: articles.length }));
+  if (artifacts.length) counts.push(tr('app.overview.artifacts', { count: artifacts.length }));
   els.evidenceInspector.innerHTML = `
     <section class="inspector-section">
-      <div class="inspector-section-head"><h3>本轮概览</h3><span>${counts.length ? counts.join(' · ') : '暂无引用'}</span></div>
+      <div class="inspector-section-head"><h3>${escapeHtml(tr('app.overview.title'))}</h3><span>${counts.length ? escapeHtml(counts.join(' · ')) : escapeHtml(tr('app.overview.none'))}</span></div>
       <ul class="context-list">${contextRows.join('')}</ul>
     </section>
     <section class="inspector-section">
-      <div class="inspector-section-head"><h3>本轮引用</h3><span>${citations.length ? `${citations.length} 条已校验` : ''}</span></div>
-      ${evidenceItems ? `<div class="evidence-group">${evidenceItems}</div>` : '<div class="inspector-empty"><strong>暂无引用</strong>本轮回答未返回可引用的来源。</div>'}
+      <div class="inspector-section-head"><h3>${escapeHtml(tr('app.citations.title'))}</h3><span>${citations.length ? escapeHtml(tr('app.citations.verifiedCount', { count: citations.length })) : ''}</span></div>
+      ${evidenceItems ? `<div class="evidence-group">${evidenceItems}</div>` : `<div class="inspector-empty"><strong>${escapeHtml(tr('app.citations.emptyTitle'))}</strong>${escapeHtml(tr('app.citations.emptyBody'))}</div>`}
     </section>
     <details class="inspector-details">
-      <summary>来源与校验</summary>
+      <summary>${escapeHtml(tr('app.source.verification'))}</summary>
       <ul class="context-list">
-        <li><svg class="icon"><use href="#i-check"></use></svg>${citations.length} 条引用来自本轮任务响应</li>
-        <li><svg class="icon"><use href="#i-check"></use></svg>${artifacts.length} 个 artifact 具备来源与检索时间</li>
-        <li><svg class="icon"><use href="#i-shield"></use></svg>未在界面中暴露凭据或堆栈</li>
-        <li><svg class="icon"><use href="#i-clock"></use></svg>任务 ID：${escapeHtml(shortId(state.taskId || '—', 18))}</li>
+        <li><svg class="icon"><use href="#i-check"></use></svg>${escapeHtml(tr('app.source.verified1', { count: citations.length }))}</li>
+        <li><svg class="icon"><use href="#i-check"></use></svg>${escapeHtml(tr('app.source.verified2', { count: artifacts.length }))}</li>
+        <li><svg class="icon"><use href="#i-shield"></use></svg>${escapeHtml(tr('app.source.verified3'))}</li>
+        <li><svg class="icon"><use href="#i-clock"></use></svg>${escapeHtml(tr('app.source.taskId', { id: shortId(taskId || '—', 18) }))}</li>
       </ul>
     </details>`;
 }
@@ -1459,15 +1768,15 @@ function renderTraceEmpty() {
   els.traceTabCount.textContent = '—';
   els.traceInspector.innerHTML = `
     <section class="inspector-section">
-      <div class="inspector-section-head"><h3>执行 Trace</h3><span>只读</span></div>
-      <div class="inspector-empty"><strong>尚无任务 Trace</strong>完成一次检索后可加载步骤、工具调用和 token 使用情况。</div>
+      <div class="inspector-section-head"><h3>${escapeHtml(tr('app.trace.title'))}</h3><span>${escapeHtml(tr('app.trace.readonly'))}</span></div>
+      <div class="inspector-empty"><strong>${escapeHtml(tr('app.trace.emptyTitle'))}</strong>${escapeHtml(tr('app.trace.emptyBody'))}</div>
     </section>`;
-  els.traceButton.disabled = !state.taskId;
-  setTraceButtonLabel('加载 / 刷新 Trace');
+  els.traceButton.disabled = !activeTaskId();
+  setTraceButtonLabel(tr('app.trace.load'));
 }
 
 function renderTrace() {
-  const trace = state.trace;
+  const trace = activeTrace();
   if (!trace) {
     renderTraceEmpty();
     return;
@@ -1478,172 +1787,304 @@ function renderTrace() {
   const messages = trace.messages || [];
   const totalTokens = usage.reduce((sum, item) => sum + Number(item.total_tokens || 0), 0);
   els.traceTabCount.textContent = String(toolCalls.length || steps.length);
+  const roles = {
+    user: tr('app.trace.role.user'),
+    assistant: tr('app.trace.role.assistant'),
+    tool: tr('app.trace.role.tool'),
+  };
   const stepRows = steps.length
     ? steps.map((step, index) => `
         <li class="trace-step">
           <span class="trace-mark"><svg class="icon"><use href="#i-check"></use></svg></span>
-          <span class="trace-copy"><strong>${escapeHtml(step.step_id || `step-${index + 1}`)}</strong><span>${escapeHtml(step.tool_name || step.description || '计划步骤')}</span></span>
+          <span class="trace-copy"><strong>${escapeHtml(step.step_id || `step-${index + 1}`)}</strong><span>${escapeHtml(step.tool_name || step.description || tr('app.trace.plannedStep'))}</span></span>
           <span class="trace-latency">${escapeHtml(step.status || '')}</span>
         </li>`).join('')
-    : '<li class="inspector-empty">该任务未保存计划步骤。</li>';
+    : `<li class="inspector-empty">${escapeHtml(tr('app.trace.noSteps'))}</li>`;
   const callText = toolCalls.length
     ? toolCalls.map((call) => `${call.tool_name} · ${call.status} · ${Number(call.latency_ms || 0).toFixed(0)} ms${call.retry_count ? ` · retry ${call.retry_count}` : ''}`).join('\n')
-    : '无工具调用记录';
+    : tr('app.trace.noCalls');
   const usageText = usage.length
     ? usage.map((item) => `${item.model_name || 'model'} · prompt ${item.prompt_tokens || 0} · completion ${item.completion_tokens || 0} · total ${item.total_tokens || 0}`).join('\n')
-    : '无模型用量记录';
+    : tr('app.trace.noUsage');
   const messageText = messages.length
-    ? messages.map((item) => `[${({ user: '用户', assistant: '助手', tool: '工具' }[item.role] || item.role)}] ${String(item.content || '').slice(0, 160)}`).join('\n')
-    : '无消息记录';
+    ? messages.map((item) => `[${roles[item.role] || item.role}] ${String(item.content || '').slice(0, 160)}`).join('\n')
+    : tr('app.trace.noMessages');
   els.traceInspector.innerHTML = `
     <section class="inspector-section">
-      <div class="inspector-section-head"><h3>执行步骤</h3><span>${escapeHtml(TASK_BADGES[trace.status]?.[0] || trace.status || '已完成')}</span></div>
-      <div style="margin-bottom:8px">${traceBadge(`${toolCalls.length} 次工具调用`)} ${traceBadge(`${totalTokens.toLocaleString('en-US')} Token`, 'info')}</div>
+      <div class="inspector-section-head"><h3>${escapeHtml(tr('app.trace.steps'))}</h3><span>${escapeHtml(taskBadgeLabel(trace.status) || trace.status || tr('app.task.completed'))}</span></div>
+      <div style="margin-bottom:8px">${traceBadge(tr('app.trace.callsCount', { count: toolCalls.length }))} ${traceBadge(`${totalTokens.toLocaleString('en-US')} Token`, 'info')}</div>
       <ol class="trace-list">${stepRows}</ol>
     </section>
     <section class="inspector-section">
-      <div class="inspector-section-head"><h3>工具调用</h3><span>${toolCalls.length}</span></div>
+      <div class="inspector-section-head"><h3>${escapeHtml(tr('app.trace.calls'))}</h3><span>${toolCalls.length}</span></div>
       <div class="trace-block"><pre>${escapeHtml(callText)}</pre></div>
-      <div class="trace-block"><h4>模型用量</h4><pre>${escapeHtml(usageText)}</pre></div>
-      <div class="trace-block"><h4>消息记录</h4><pre>${escapeHtml(messageText)}</pre></div>
+      <div class="trace-block"><h4>${escapeHtml(tr('app.trace.usageTitle'))}</h4><pre>${escapeHtml(usageText)}</pre></div>
+      <div class="trace-block"><h4>${escapeHtml(tr('app.trace.messagesTitle'))}</h4><pre>${escapeHtml(messageText)}</pre></div>
     </section>`;
   els.traceButton.disabled = false;
-  setTraceButtonLabel('刷新 Trace');
+  setTraceButtonLabel(tr('app.trace.refresh'));
 }
 
-function updateTaskHeader(prompt, payload) {
-  state.taskTitleText = prompt.length > 28 ? `${prompt.slice(0, 28)}…` : prompt;
-  state.sessionStatus = payload?.status || null;
-  els.taskTitle.textContent = state.taskTitleText;
-  els.taskBadges.innerHTML = payload ? statusBadges(payload) : '<span class="badge info">等待提问</span>';
-  els.copyTaskButton.disabled = !state.taskId;
+function updateTaskSummary(bucket, prompt, payload) {
+  const target = bucket || activeBucket();
+  if (!target) return;
+  const text = String(prompt || '').trim();
+  if (text) target.taskTitleText = text.length > 28 ? `${text.slice(0, 28)}…` : text;
+  if (payload) target.status = payload.status || target.status;
   updateSessionUi();
 }
 
 function updateContextAndStatus() {
-  const payload = state.latestPayload;
+  const payload = activePayload();
   const citations = payload?.citations || [];
   const articles = payload ? flattenEvidence(payload).filter((item) => item.pmid && item.title) : [];
   const artifacts = payload?.artifacts || [];
   const evidenceTotal = citations.length || articles.length + artifacts.length;
   const tags = [];
-  if (articles.length) tags.push(`<span class="attachment-tag"><svg class="icon"><use href="#i-book"></use></svg>当前上下文：${articles.length} 篇文献</span>`);
-  if (artifacts.length) tags.push(`<span class="attachment-tag"><svg class="icon"><use href="#i-sequence"></use></svg>${artifacts.length} 个序列</span>`);
-  if (!tags.length) tags.push('<span class="attachment-tag"><svg class="icon"><use href="#i-info"></use></svg>等待本轮证据</span>');
+  if (articles.length) tags.push(`<span class="attachment-tag"><svg class="icon"><use href="#i-book"></use></svg>${escapeHtml(tr('app.composer.contextArticles', { count: articles.length }))}</span>`);
+  if (artifacts.length) tags.push(`<span class="attachment-tag"><svg class="icon"><use href="#i-sequence"></use></svg>${escapeHtml(tr('app.composer.contextArtifacts', { count: artifacts.length }))}</span>`);
+  if (!tags.length) tags.push(`<span class="attachment-tag"><svg class="icon"><use href="#i-info"></use></svg>${escapeHtml(tr('app.composer.awaitEvidence'))}</span>`);
   els.contextTags.innerHTML = tags.join('');
   els.evidenceTabCount.textContent = String(citations.length || evidenceTotal);
 }
 
 async function createSession({ quiet = false } = {}) {
-  if (state.busy) return;
   saveComposerDraft(state.sessionId);
   try {
     const payload = await requestJSON('/sessions', { method: 'POST' });
-    state.sessionId = payload.session_id;
-    state.taskId = null;
-    state.messages = [];
-    state.latestPayload = null;
-    state.taskState = null;
-    state.trace = null;
-    state.taskTitleText = '新的研究问题';
-    state.sessionStatus = null;
+    state.buckets.set(payload.session_id, createBucket(payload.session_id));
+    showSession(payload.session_id);
     restoreComposerDraft(payload.session_id);
-    updateTaskHeader('新的研究问题');
-    renderMessages();
     renderInspectorEmpty();
-    renderTraceEmpty();
-    setInspectorTab('evidence');
-    updateContextAndStatus();
     await loadSessions({ quiet: true });
     updateSessionUi();
     renderSessionHistory();
-    if (!quiet) showToast('已创建新的检索会话，历史会话已保留');
-    syncSendButtonState();
+    if (!quiet) showToast(tr('app.toast.sessionCreated'));
     els.promptInput.focus();
   } catch (error) {
     renderServiceError(error);
-    showToast(`会话创建失败：${error.code || 'ERROR'}`);
+    showToast(tr('app.toast.sessionCreateFailed', { code: error.code || 'ERROR' }));
   }
 }
 
 
+function makeClientMessageId() {
+  const random = window.crypto?.randomUUID
+    ? window.crypto.randomUUID().slice(0, 8)
+    : Math.random().toString(36).slice(2, 10);
+  return `${Date.now().toString(36)}-${random}`;
+}
+
+function failurePayload(error) {
+  return {
+    task_id: null,
+    status: 'failed',
+    answer: null,
+    answer_status: 'failed',
+    citations: [],
+    evidence: [],
+    artifacts: [],
+    errors: [{
+      code: error?.code || 'ERROR',
+      message: error?.message || tr('app.message.requestFailed'),
+      retryable: Boolean(error?.retryable),
+    }],
+    clarification_needed: null,
+  };
+}
+
 async function sendPrompt() {
   const prompt = els.promptInput.value.trim();
-  if (!prompt || state.busy) return;
+  if (!prompt || isActiveBusy()) return;
   if (!state.sessionId) {
     await createSession({ quiet: true });
     if (!state.sessionId) return;
   }
-  const startedAt = formatTime(new Date().toISOString());
-  state.messages.push({ role: 'user', content: prompt });
-  state.messages.push({ role: 'assistant', loading: true, startedAt });
-  state.busy = true;
+  const sessionId = state.sessionId;
+  const bucket = bucketFor(sessionId);
+  const startedAt = new Date().toISOString();
+  bucket.messages.push({ role: 'user', content: prompt });
+  bucket.messages.push({ role: 'assistant', loading: true, startedAt });
+  bucket.status = 'queued';
   els.promptInput.value = '';
-  delete state.drafts[state.sessionId];
+  delete state.drafts[sessionId];
   syncComposerScroll();
-  setBusy(true);
+  syncComposerLock();
   renderMessages();
-  updateTaskHeader(prompt);
+  updateTaskSummary(bucket, prompt);
+  renderSessionHistory();
   try {
-    const payload = await requestJSON(`/sessions/${encodeURIComponent(state.sessionId)}/messages`, {
+    const accepted = await requestJSON(`/sessions/${encodeURIComponent(sessionId)}/turns`, {
       method: 'POST',
-      body: JSON.stringify({ message: prompt }),
+      body: JSON.stringify({ message: prompt, client_message_id: makeClientMessageId() }),
     });
-    state.messages = state.messages.filter((message) => !message.loading);
-    state.latestPayload = payload;
-    state.taskId = payload.task_id;
-    state.trace = null;
-    state.messages.push({
-      role: 'assistant',
-      payload,
-      taskId: payload.task_id,
-      completedAt: formatTime(new Date().toISOString()),
-    });
-    try {
-      state.taskState = await requestJSON(`/tasks/${encodeURIComponent(payload.task_id)}`);
-    } catch {
-      state.taskState = null;
+    // 幂等命中：这个 client_message_id 之前已经跑完，直接拿回结果
+    if (accepted && Object.hasOwn(accepted, 'answer')) {
+      finishTurn(sessionId, accepted);
+      return;
     }
-    updateTaskHeader(prompt, payload);
+    bucket.taskId = accepted.task_id;
+    bucket.status = accepted.status || 'queued';
+    updateSessionUi();
+    syncComposerLock();
+    refreshSessionIndicator(sessionId);
+    watchTask(sessionId, accepted.task_id);
+  } catch (error) {
+    finishTurn(sessionId, failurePayload(error));
+  } finally {
+    if (state.sessionId === sessionId) els.promptInput.focus();
+  }
+}
+
+// 任务事件流：先回放再实时，断线由 EventSource 自己带 Last-Event-ID 重连
+function watchTask(sessionId, taskId) {
+  const bucket = bucketFor(sessionId);
+  if (!bucket || !taskId || typeof EventSource === 'undefined') return;
+  if (bucket.stream && bucket.stream.taskId === taskId) return;
+  closeTaskStream(bucket);
+  const source = new EventSource(`/tasks/${encodeURIComponent(taskId)}/events`);
+  bucket.stream = { taskId, source };
+  const parse = (event) => {
+    try { return JSON.parse(event.data); } catch { return null; }
+  };
+  source.addEventListener('status', (event) => {
+    const data = parse(event);
+    if (data?.status) applyTaskStatus(sessionId, taskId, data.status);
+  });
+  source.addEventListener('answer', (event) => {
+    const data = parse(event);
+    if (data?.data) finishTurn(sessionId, data.data);
+  });
+  source.addEventListener('error', (event) => {
+    // 没有 data 的是传输层错误，交给 EventSource 自动重连
+    const data = event?.data ? parse(event) : null;
+    if (data) finishTurn(sessionId, failurePayload(data));
+  });
+  source.addEventListener('done', (event) => {
+    const data = parse(event);
+    finishTurnIfPending(sessionId, data?.status || 'completed');
+    closeTaskStream(bucket);
+  });
+}
+
+function closeTaskStream(bucket) {
+  if (!bucket?.stream) return;
+  bucket.stream.source.close();
+  bucket.stream = null;
+}
+
+function resumeBucketTask(sessionId) {
+  const bucket = state.buckets.get(sessionId);
+  if (!bucket || !bucket.taskId || !isSessionBusy(bucket)) return;
+  if (!bucket.messages.some((message) => message.loading)) {
+    bucket.messages.push({ role: 'assistant', loading: true, startedAt: new Date().toISOString() });
+  }
+  watchTask(sessionId, bucket.taskId);
+}
+
+function applyTaskStatus(sessionId, taskId, status) {
+  const bucket = bucketFor(sessionId);
+  if (!bucket) return;
+  bucket.taskId = taskId;
+  bucket.status = status;
+  refreshSessionIndicator(sessionId);
+  if (state.sessionId === sessionId) {
+    updateSessionUi();
+    syncComposerLock();
+  }
+}
+
+function finishTurn(sessionId, payload) {
+  const bucket = bucketFor(sessionId);
+  if (!bucket) return;
+  const answer = payload && typeof payload === 'object' ? payload : {};
+  bucket.messages = bucket.messages.filter((message) => !message.loading);
+  bucket.latestPayload = answer;
+  bucket.taskId = answer.task_id || bucket.taskId;
+  bucket.status = answer.status || 'completed';
+  bucket.messages.push({
+    role: 'assistant',
+    payload: answer,
+    taskId: bucket.taskId || '',
+    completedAt: new Date().toISOString(),
+  });
+  closeTaskStream(bucket);
+  if (state.sessionId === sessionId) {
     renderMessages();
     renderInspector();
     renderTraceEmpty();
     updateContextAndStatus();
     if (state.activeTab === 'trace') setInspectorTab('evidence');
-  } catch (error) {
-    state.messages = state.messages.filter((message) => !message.loading);
-    const payload = {
-      status: 'failed',
-      answer: null,
-      answer_status: 'failed',
-      citations: [],
-      evidence: [],
-      artifacts: [],
-      errors: [{ code: error.code || 'ERROR', message: error.message || '请求失败', retryable: Boolean(error.retryable) }],
-    };
-    state.latestPayload = payload;
-    state.messages.push({
-      role: 'assistant',
-      payload,
-      taskId: state.taskId || '',
-      completedAt: formatTime(new Date().toISOString()),
-    });
-    updateTaskHeader(prompt, payload);
-    renderMessages();
-    renderInspector();
-    updateContextAndStatus();
-  } finally {
-    state.busy = false;
-    setBusy(false);
-    await loadSessions({ quiet: true });
-    renderSessionHistory();
+    updateSessionUi();
+    syncComposerLock();
     els.promptInput.focus();
+  } else {
+    bucket.unread = true;
+    refreshSessionIndicator(sessionId);
+  }
+  refreshTaskState(sessionId, bucket.taskId);
+  loadSessions({ quiet: true });
+}
+
+// 事件流结束时兜底：没有 answer 事件（取消/失败/历史任务）也要把占位气泡收掉
+function finishTurnIfPending(sessionId, status) {
+  const bucket = bucketFor(sessionId);
+  if (!bucket) return;
+  if (!bucket.messages.some((message) => message.loading)) {
+    bucket.status = status;
+    refreshSessionIndicator(sessionId);
+    if (state.sessionId === sessionId) {
+      updateSessionUi();
+      syncComposerLock();
+    }
+    return;
+  }
+  const cancelled = status === 'cancelled';
+  finishTurn(sessionId, {
+    task_id: bucket.taskId || '',
+    status: 'failed',
+    answer: null,
+    answer_status: 'failed',
+    citations: [],
+    evidence: [],
+    artifacts: [],
+    errors: [{
+      code: cancelled ? 'TASK_CANCELLED' : 'TASK_FAILED',
+      message: cancelled ? tr('app.task.cancelled') : tr('app.message.requestFailed'),
+      retryable: false,
+    }],
+    clarification_needed: null,
+  });
+}
+
+async function refreshTaskState(sessionId, taskId) {
+  if (!taskId) return;
+  try {
+    const task = await requestJSON(`/tasks/${encodeURIComponent(taskId)}`);
+    const bucket = state.buckets.get(sessionId);
+    if (!bucket || bucket.taskId !== taskId) return;
+    bucket.taskState = task;
+    if (state.sessionId === sessionId) renderInspector();
+  } catch {
+    // 任务详情只是补充信息，取不到就保留已有内容
+  }
+}
+
+async function cancelTask(taskId) {
+  if (!taskId) return null;
+  try {
+    const payload = await requestJSON(`/tasks/${encodeURIComponent(taskId)}/cancel`, { method: 'POST' });
+    return payload?.status || null;
+  } catch {
+    return null;
   }
 }
 
 async function loadTrace() {
-  if (!state.taskId) {
-    showToast('请先完成一次检索');
+  const taskId = activeTaskId();
+  const sessionId = state.sessionId;
+  if (!taskId) {
+    showToast(tr('app.trace.needSearch'));
     return;
   }
   const button = els.traceButton;
@@ -1654,7 +2095,7 @@ async function loadTrace() {
     const frozenWidth = button.getBoundingClientRect().width;
     button.style.width = `${frozenWidth}px`;
     button.disabled = true;
-    setTraceButtonLabel('加载中…');
+    setTraceButtonLabel(tr('app.trace.loading'));
     unlockButton = (label) => {
       button.style.width = '';
       button.disabled = false;
@@ -1662,12 +2103,17 @@ async function loadTrace() {
     };
   }
   try {
-    state.trace = await requestJSON(`/tasks/${encodeURIComponent(state.taskId)}/trace`);
+    const trace = await requestJSON(`/tasks/${encodeURIComponent(taskId)}/trace`);
+    // 期间切换了会话就只缓存到原会话，不要画到当前面板上
+    const bucket = state.buckets.get(sessionId);
+    if (bucket) bucket.trace = trace;
+    if (state.sessionId !== sessionId) return;
     renderTrace();
     setInspectorTab('trace');
   } catch (error) {
-    if (unlockButton) unlockButton('刷新 Trace');
-    showToast(`Trace 加载失败 [${error.code || 'ERROR'}]：${error.message}`);
+    if (state.sessionId !== sessionId) return;
+    if (unlockButton) unlockButton(tr('app.trace.refresh'));
+    showToast(tr('app.trace.loadFailed', { code: error.code || 'ERROR', message: error.message }));
   }
 }
 
@@ -1678,13 +2124,13 @@ async function downloadArtifact(button) {
   // 冻结宽度，避免“正在下载…”文案变化导致按钮尺寸跳动
   button.style.width = `${button.getBoundingClientRect().width}px`;
   button.disabled = true;
-  if (label) label.textContent = '正在下载…';
+  if (label) label.textContent = tr('app.evidence.downloading');
   try {
     const response = await fetch(`/artifacts/${artifactId.split('/').map(encodeURIComponent).join('/')}`);
     if (!response.ok) {
       let detail = {};
       try { detail = (await response.json()).error || {}; } catch { detail = {}; }
-      throw new ApiError(detail.code || `HTTP_${response.status}`, detail.message || 'FASTA 下载失败', Boolean(detail.retryable), response.status);
+      throw new ApiError(detail.code || `HTTP_${response.status}`, detail.message || tr('app.evidence.downloadFailedShort'), Boolean(detail.retryable), response.status);
     }
     const blob = await response.blob();
     const url = URL.createObjectURL(blob);
@@ -1695,13 +2141,13 @@ async function downloadArtifact(button) {
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
-    showToast('FASTA 已开始下载');
+    showToast(tr('app.evidence.downloadStarted'));
   } catch (error) {
-    showToast(`下载失败 [${error.code || 'ERROR'}]：${error.message}`);
+    showToast(tr('app.evidence.downloadFailed', { code: error.code || 'ERROR', message: error.message }));
   } finally {
     button.disabled = false;
     button.style.width = '';
-    if (label) label.textContent = '下载 FASTA';
+    if (label) label.textContent = tr('app.evidence.download');
   }
 }
 
@@ -1718,6 +2164,11 @@ function focusEvidenceTarget(targetId) {
     ],
     { duration: 700, easing: 'ease-out' },
   );
+}
+
+function promptTextFor(button) {
+  const key = button.dataset.promptKey;
+  return key ? tr(key) : (button.dataset.prompt || '');
 }
 
 function setPaneCollapsed(side, collapsed) {
@@ -1738,12 +2189,10 @@ function bindEvents() {
   els.sendButton.addEventListener('click', sendPrompt);
   els.newSessionButton.addEventListener('click', () => createSession());
   els.menuNewSession.addEventListener('click', () => { closeMenus(); createSession(); });
-  els.menuCopySession.addEventListener('click', () => { closeMenus(); copyText(state.sessionId, '会话 ID'); });
+  els.menuCopySession.addEventListener('click', () => { closeMenus(); copyText(state.sessionId, tr('app.label.sessionId')); });
   els.menuToggleLeft.addEventListener('click', () => { closeMenus(); setPaneCollapsed('left', !els.appWindow.classList.contains('left-collapsed')); });
   els.menuToggleRight.addEventListener('click', () => { closeMenus(); setPaneCollapsed('right', !els.appWindow.classList.contains('right-collapsed')); });
   els.menuFocusInput.addEventListener('click', () => { closeMenus(); els.promptInput.focus(); });
-  els.menuAbout.addEventListener('click', () => { closeMenus(); showToast('BioInsight v0.1.0 · 证据优先的生物医学检索工作台'); });
-  els.copyTaskButton.addEventListener('click', () => copyText(state.taskId, '任务 ID'));
   els.collapseLeft.addEventListener('click', () => setPaneCollapsed('left', true));
   els.restoreLeft.addEventListener('click', () => setPaneCollapsed('left', false));
   els.collapseRight.addEventListener('click', () => setPaneCollapsed('right', true));
@@ -1751,21 +2200,20 @@ function bindEvents() {
   els.evidenceTab.addEventListener('click', () => setInspectorTab('evidence'));
   els.traceTab.addEventListener('click', () => {
     setInspectorTab('trace');
-    if (state.taskId && !state.trace) loadTrace();
+    if (activeTaskId() && !activeTrace()) loadTrace();
   });
 
-  document.getElementById('scopeInfoButton').addEventListener('click', () => {
-    showToast('当前检索范围：human / mouse、canonical cDNA、PubMed + NCBI。');
-  });
+  setupSettingsPage();
+  document.addEventListener('localechange', relocalizeApp);
 
   els.messageList.addEventListener('click', (event) => {
     if (event.target.closest('#retryConnection')) {
       window.location.reload();
       return;
     }
-    const promptButton = event.target.closest('[data-prompt]');
+    const promptButton = event.target.closest('[data-prompt], [data-prompt-key]');
     if (promptButton) {
-      els.promptInput.value = promptButton.dataset.prompt;
+      els.promptInput.value = promptTextFor(promptButton);
       syncComposerScroll();
       syncSendButtonState();
       els.promptInput.focus();
@@ -1845,12 +2293,13 @@ function bindEvents() {
         hideScrollBottomButton();
       }
       updateCurrentRailTick();
+      syncConversationFade();
     });
   }, { passive: true });
 
   document.querySelectorAll('.prompt-shortcut').forEach((button) => {
     button.addEventListener('click', () => {
-      els.promptInput.value = button.dataset.prompt || '';
+      els.promptInput.value = promptTextFor(button);
       syncComposerScroll();
       syncSendButtonState();
       els.promptInput.focus();
@@ -1866,10 +2315,42 @@ function bindEvents() {
 
   els.traceButton.addEventListener('click', () => loadTrace());
 
-  els.historyList.addEventListener('click', (event) => {
+  // 删除菜单浮动在 body 层，事件统一在 document 上代理
+  document.addEventListener('click', (event) => {
     const retry = event.target.closest('[data-history-action="retry"]');
     if (retry) {
       loadSessions({ quiet: false });
+      return;
+    }
+    const renameOpen = event.target.closest('[data-rename-session-id]');
+    if (renameOpen) {
+      event.preventDefault();
+      event.stopPropagation();
+      openSessionRename(renameOpen.dataset.renameSessionId);
+      return;
+    }
+    const renameCancel = event.target.closest('[data-rename-cancel]');
+    if (renameCancel) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeSessionRename(renameCancel.dataset.renameCancel);
+      return;
+    }
+    const renameCommit = event.target.closest('[data-rename-commit]');
+    if (renameCommit) {
+      event.preventDefault();
+      event.stopPropagation();
+      commitSessionRename(renameCommit.dataset.renameCommit);
+      return;
+    }
+    const copyTask = event.target.closest('[data-copy-task-id]');
+    if (copyTask) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (copyTask.dataset.copyTaskId) {
+        copyText(copyTask.dataset.copyTaskId, tr('app.label.taskId'));
+        closeHistoryMenus();
+      }
       return;
     }
     const deleteButton = event.target.closest('[data-delete-session-id]');
@@ -1895,16 +2376,43 @@ function bindEvents() {
     if (row && !row.disabled) openSession(row.dataset.sessionId);
   });
 
-  // 展开「更多」菜单时判断剩余空间，必要时让删除菜单向上展开
+  els.historyList.addEventListener('input', (event) => {
+    const input = event.target.closest('.session-rename-input');
+    if (!input) return;
+    autoGrowRenameInput(input);
+    syncRenameActions(input.parentElement);
+  });
+
+  els.historyList.addEventListener('keydown', (event) => {
+    const input = event.target.closest('.session-rename-input');
+    if (!input) return;
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      commitSessionRename(input.dataset.renameInput);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeSessionRename(input.dataset.renameInput);
+    }
+  });
+
   els.historyList.addEventListener('toggle', (event) => {
     const menu = event.target;
     if (!(menu instanceof HTMLElement) || !menu.classList.contains('history-more')) return;
     if (!menu.open) {
-      menu.classList.remove('popover-up');
+      if (state.historyMenu?.menu === menu) detachHistoryMenu();
       return;
     }
-    positionHistoryMenu(menu);
+    attachHistoryMenu(menu);
   }, true);
+
+  // 浮层用视口坐标定位，滚动或改变窗口尺寸时直接收起，避免和会话项错位
+  document.addEventListener('scroll', () => {
+    if (state.historyMenu) closeHistoryMenus();
+  }, true);
+  window.addEventListener('resize', () => {
+    if (state.historyMenu) closeHistoryMenus();
+  });
 
 
   els.cancelDeleteButton.addEventListener('click', () => closeDeleteConfirm());
@@ -1920,6 +2428,8 @@ function bindEvents() {
   });
 
   document.addEventListener('keydown', (event) => {
+    // 设置页是模态：期间挂起工作台快捷键（Esc 由设置页自己的捕获监听处理）
+    if (isSettingsOpen()) return;
     if (!els.deleteConfirmModal.hidden) {
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -1972,7 +2482,7 @@ function setupGlassSurfaces() {
     let frame = 0;
     document.addEventListener('pointermove', (event) => {
       const target = event.target instanceof Element
-        ? event.target.closest('.command-button, .toolbar-button, .send-button')
+        ? event.target.closest('.command-button, .send-button')
         : null;
       if (!target) return;
       const rect = target.getBoundingClientRect();
@@ -2000,7 +2510,9 @@ function setupGlassSurfaces() {
     if (!els.menuToggleTransparency) return;
     els.menuToggleTransparency.setAttribute('aria-checked', String(enabled));
     if (els.transparencyState) {
-      els.transparencyState.textContent = stored === null ? '跟随系统' : enabled ? '开' : '关';
+      els.transparencyState.textContent = stored === null
+        ? tr('app.transparency.system')
+        : enabled ? tr('app.transparency.on') : tr('app.transparency.off');
     }
   };
   if (els.menuToggleTransparency) {
@@ -2016,6 +2528,7 @@ function setupGlassSurfaces() {
     });
   }
   media.addEventListener('change', apply);
+  document.addEventListener('localechange', apply);
   apply();
 }
 
@@ -2069,8 +2582,346 @@ function resizePane(side, width) {
   }
 }
 
+/* ---------- 设置页 ---------- */
+
+const settingsState = { view: null, loaded: false, dirty: false, localeOpen: false, pendingLocale: null };
+
+const LOCALE_OPTIONS = [
+  { value: 'zh-CN', label: '简体中文' },
+  { value: 'en-US', label: 'English' },
+];
+
+function tr(key, vars) {
+  return window.i18n ? window.i18n.t(key, vars) : key;
+}
+
+function settingsNode(id) {
+  return document.getElementById(id);
+}
+
+function isSettingsOpen() {
+  const page = settingsNode('settingsPage');
+  return Boolean(page && !page.hidden);
+}
+
+function setupSettingsPage() {
+  const trigger = settingsNode('settingsButton');
+  const page = settingsNode('settingsPage');
+  const scrim = settingsNode('settingsScrim');
+  if (!trigger || !page) return;
+
+  // 设置面板与遮罩都按窗口定位，挂到 app-window 下才能用 absolute 参照窗口
+  const windowShell = document.querySelector('.app-window');
+  if (windowShell) {
+    if (scrim && scrim.parentElement !== windowShell) windowShell.appendChild(scrim);
+    if (page.parentElement !== windowShell) windowShell.appendChild(page);
+  }
+
+  trigger.addEventListener('click', openSettingsPage);
+  settingsNode('settingsClose')?.addEventListener('click', closeSettingsPage);
+  scrim?.addEventListener('click', closeSettingsPage);
+
+  page.querySelectorAll('.settings-nav-item').forEach((item) => {
+    item.addEventListener('click', () => activateSettingsTab(item.dataset.tab));
+  });
+
+  ['settingsBaseUrl', 'settingsModel', 'settingsApiKey', 'settingsNcbiEmail', 'settingsNcbiKey'].forEach((id) => {
+    settingsNode(id)?.addEventListener('input', () => {
+      settingsState.dirty = true;
+      hideSettingsSkip();
+    });
+  });
+
+  setupLocaleSelect();
+
+  settingsNode('settingsSave')?.addEventListener('click', () => saveSettings({ verify: true }));
+  settingsNode('settingsSkipVerify')?.addEventListener('click', () => saveSettings({ verify: false }));
+
+  document.addEventListener('localechange', () => {
+    renderSettingsKeyHint();
+    syncLocaleSelect();
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || page.hidden) return;
+    // 下拉展开时先交给下拉自己收起，避免一次 Esc 连设置页一起关掉
+    if (settingsState.localeOpen) return;
+    event.stopPropagation();
+    closeSettingsPage();
+  }, true);
+}
+
+function openSettingsPage() {
+  const page = settingsNode('settingsPage');
+  const scrim = settingsNode('settingsScrim');
+  if (!page) return;
+  closeMenus();
+  setMenuGroupsInert(true);
+  if (scrim) scrim.hidden = false;
+  page.hidden = false;
+  document.querySelector('.app-window')?.classList.add('settings-open');
+  requestAnimationFrame(() => {
+    scrim?.classList.add('is-open');
+    page.classList.add('is-open');
+  });
+  activateSettingsTab('model');
+  loadSettings();
+  page.focus({ preventScroll: true });
+}
+
+// 设置页按模态处理：这期间标题栏菜单整体不可交互
+function setMenuGroupsInert(disabled) {
+  const groups = document.querySelector('.menu-groups');
+  if (!groups) return;
+  groups.inert = disabled;
+}
+
+function closeSettingsPage() {
+  const page = settingsNode('settingsPage');
+  const scrim = settingsNode('settingsScrim');
+  if (!page || page.hidden) return;
+  setLocaleSelectOpen(false);
+  // 未保存就离开：语种选择回到当前实际语种
+  settingsState.pendingLocale = null;
+  syncLocaleSelect();
+  page.classList.remove('is-open');
+  scrim?.classList.remove('is-open');
+  window.setTimeout(() => {
+    page.hidden = true;
+    if (scrim) scrim.hidden = true;
+    document.querySelector('.app-window')?.classList.remove('settings-open');
+    setMenuGroupsInert(false);
+  }, 180);
+  settingsState.dirty = false;
+  hideSettingsSkip();
+}
+
+function activateSettingsTab(name) {
+  document.querySelectorAll('.settings-nav-item').forEach((item) => {
+    const active = item.dataset.tab === name;
+    item.classList.toggle('is-active', active);
+    if (active) {
+      item.setAttribute('aria-current', 'page');
+    } else {
+      item.removeAttribute('aria-current');
+    }
+  });
+  document.querySelectorAll('.settings-panel').forEach((panel) => {
+    const active = panel.dataset.panel === name;
+    panel.classList.toggle('is-active', active);
+    panel.hidden = !active;
+  });
+}
+
+async function loadSettings() {
+  settingsState.pendingLocale = null;
+  if (settingsState.loaded) {
+    renderSettingsKeyHint();
+    return;
+  }
+  setSettingsStatus(tr('settings.status.loading'));
+  try {
+    const view = await requestJSON('/settings');
+    settingsState.view = view;
+    settingsState.loaded = true;
+    settingsNode('settingsBaseUrl').value = view.llm.base_url || '';
+    settingsNode('settingsModel').value = view.llm.model || '';
+    settingsNode('settingsNcbiEmail').value = view.ncbi.email || '';
+    settingsNode('settingsApiKey').value = '';
+    settingsNode('settingsNcbiKey').value = '';
+    syncLocaleSelect();
+    renderSettingsKeyHint();
+    setSettingsStatus(tr('settings.status.ready'));
+  } catch (error) {
+    setSettingsStatus(error.message || tr('settings.toast.loadFailed'), { error: true });
+  }
+}
+
+function renderSettingsKeyHint() {
+  const hint = settingsNode('settingsKeyHint');
+  const view = settingsState.view;
+  if (!hint || !view) return;
+  hint.textContent = view.llm.api_key_masked
+    ? tr('settings.note.key', { masked: view.llm.api_key_masked })
+    : tr('settings.note.noKey');
+}
+
+function syncLocaleSelect() {
+  const triggerLabel = settingsNode('settingsLocaleLabel');
+  const panel = settingsNode('settingsLocalePanel');
+  const active = window.i18n ? window.i18n.getLocale() : 'zh-CN';
+  const locale = settingsState.pendingLocale || active;
+  const current = LOCALE_OPTIONS.find((item) => item.value === locale) || LOCALE_OPTIONS[0];
+  if (triggerLabel) triggerLabel.textContent = current.label;
+  panel?.querySelectorAll('.settings-select-option').forEach((option) => {
+    const selected = option.dataset.locale === current.value;
+    option.classList.toggle('is-selected', selected);
+    option.setAttribute('aria-selected', String(selected));
+  });
+}
+
+// 语种只在保存成功后才真正切换，关闭面板或未保存时丢弃草稿
+function applyPendingLocale() {
+  const next = settingsState.pendingLocale;
+  if (!next) return;
+  settingsState.pendingLocale = null;
+  window.i18n?.setLocale(next);
+  syncLocaleSelect();
+}
+
+function setLocaleSelectOpen(open, { focusTrigger = false } = {}) {
+  const root = settingsNode('settingsLocale');
+  const trigger = settingsNode('settingsLocaleTrigger');
+  const panel = settingsNode('settingsLocalePanel');
+  if (!root || !trigger || !panel || settingsState.localeOpen === open) return;
+  settingsState.localeOpen = open;
+  panel.hidden = !open;
+  root.classList.toggle('is-open', open);
+  trigger.setAttribute('aria-expanded', String(open));
+  if (!open && focusTrigger) trigger.focus();
+}
+
+function setupLocaleSelect() {
+  const root = settingsNode('settingsLocale');
+  const trigger = settingsNode('settingsLocaleTrigger');
+  const panel = settingsNode('settingsLocalePanel');
+  if (!root || !trigger || !panel) return;
+
+  const options = () => [...panel.querySelectorAll('.settings-select-option')];
+
+  const choose = (option) => {
+    // 只记为待保存值，界面语种在点击「保存」后才切换
+    settingsState.pendingLocale = option.dataset.locale;
+    settingsState.dirty = true;
+    syncLocaleSelect();
+    setLocaleSelectOpen(false, { focusTrigger: true });
+  };
+
+  trigger.addEventListener('click', () => {
+    setLocaleSelectOpen(!settingsState.localeOpen);
+    if (settingsState.localeOpen) {
+      const current = options().find((item) => item.getAttribute('aria-selected') === 'true') || options()[0];
+      current?.focus();
+    }
+  });
+
+  trigger.addEventListener('keydown', (event) => {
+    if (['ArrowDown', 'Enter', ' '].includes(event.key)) {
+      event.preventDefault();
+      setLocaleSelectOpen(true);
+      const current = options().find((item) => item.getAttribute('aria-selected') === 'true') || options()[0];
+      current?.focus();
+    } else if (event.key === 'Escape') {
+      setLocaleSelectOpen(false, { focusTrigger: true });
+    }
+  });
+
+  options().forEach((option) => {
+    option.addEventListener('click', () => choose(option));
+    option.addEventListener('keydown', (event) => {
+      const list = options();
+      const index = list.indexOf(option);
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        const next = event.key === 'ArrowDown'
+          ? (index + 1) % list.length
+          : (index - 1 + list.length) % list.length;
+        list[next].focus();
+      } else if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        choose(option);
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setLocaleSelectOpen(false, { focusTrigger: true });
+      } else if (event.key === 'Tab') {
+        setLocaleSelectOpen(false);
+      }
+    });
+  });
+
+  document.addEventListener('click', (event) => {
+    if (settingsState.localeOpen && !root.contains(event.target)) setLocaleSelectOpen(false);
+  });
+
+  syncLocaleSelect();
+}
+
+async function saveSettings({ verify }) {
+  const button = settingsNode('settingsSave');
+  const payload = {
+    llm: {
+      base_url: settingsNode('settingsBaseUrl').value.trim(),
+      model: settingsNode('settingsModel').value.trim(),
+      api_key: settingsNode('settingsApiKey').value.trim() || null,
+    },
+    ncbi: {
+      email: settingsNode('settingsNcbiEmail').value.trim(),
+      api_key: settingsNode('settingsNcbiKey').value.trim() || null,
+    },
+    verify,
+  };
+  if (button) button.disabled = true;
+  setSettingsStatus(tr('settings.status.saving'));
+  try {
+    const view = await requestJSON('/settings', { method: 'PUT', body: JSON.stringify(payload) });
+    settingsState.view = view;
+    settingsNode('settingsApiKey').value = '';
+    settingsNode('settingsNcbiKey').value = '';
+    applyPendingLocale();
+    renderSettingsKeyHint();
+    setSettingsStatus(tr('settings.status.saved'));
+    showToast(tr('settings.toast.saved'));
+    settingsState.dirty = false;
+    hideSettingsSkip();
+  } catch (error) {
+    setSettingsStatus(error.message || tr('settings.status.failed'), { error: true });
+    if (verify) {
+      const skip = settingsNode('settingsSkipVerify');
+      if (skip) skip.hidden = false;
+    }
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+function setSettingsStatus(message, { error = false } = {}) {
+  const status = settingsNode('settingsStatus');
+  if (!status) return;
+  status.textContent = message;
+  status.classList.toggle('is-error', error);
+}
+
+function hideSettingsSkip() {
+  const skip = settingsNode('settingsSkipVerify');
+  if (skip) skip.hidden = true;
+}
+
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', init);
 } else {
   init();
 }
+
+function exportEvidence(format) {
+  const taskId = activeTaskId();
+  if (!taskId) {
+    showToast(tr('app.trace.needSearch'));
+    return;
+  }
+  const extension = format === 'bibtex' ? 'bib' : 'md';
+  const link = document.createElement('a');
+  link.href = `${API_BASE}/tasks/${encodeURIComponent(taskId)}/export?format=${format}`;
+  link.download = `bioinsight-${taskId}.${extension}`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
+document.addEventListener('click', (event) => {
+  const trigger = event.target.closest('[data-export-format]');
+  if (!trigger) {
+    return;
+  }
+  exportEvidence(trigger.dataset.exportFormat);
+});

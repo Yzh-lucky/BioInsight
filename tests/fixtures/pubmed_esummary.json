@@ -13,6 +13,7 @@
       "articleids": [
         {"idtype": "doi", "value": "10.1000/test"}
       ],
+      "pubtype": ["Journal Article", "Randomized Controlled Trial"],
       "source": "Nature"
     },
     "23456789": {
@@ -20,6 +21,7 @@
       "title": "TP53 pathway review",
       "source": "Journal of Cancer Research",
       "pubdate": "2025",
+      "pubtype": ["Review", "Journal Article"],
       "elocationid": "doi: 10.1000/second"
     }
   }

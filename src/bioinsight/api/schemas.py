@@ -36,6 +36,11 @@ class SessionSummary(APIModel):
 
 class SessionListResponse(APIModel):
     sessions: list[SessionSummary] = Field(default_factory=list)
+    next_cursor: str | None = None
+
+
+class SessionRenameRequest(APIModel):
+    title: str = Field(min_length=1, max_length=120)
 
 
 class SessionHistoryMessage(APIModel):
@@ -58,6 +63,12 @@ class SessionDetailResponse(APIModel):
 
 class MessageRequest(APIModel):
     message: str = Field(min_length=1)
+    client_message_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        pattern=r"^[A-Za-z0-9_.:-]+$",
+    )
 
 
 class APIErrorDetail(APIModel):
@@ -66,6 +77,20 @@ class APIErrorDetail(APIModel):
     retryable: bool = False
     details: dict[str, Any] = Field(default_factory=dict)
     suggestions: list[str] = Field(default_factory=list)
+
+
+class TurnAccepted(APIModel):
+    """Submit result; the answer itself arrives on the task event stream."""
+
+    session_id: str = Field(min_length=1)
+    task_id: str = Field(min_length=1)
+    status: TaskStatus
+    client_message_id: str | None = None
+
+
+class TurnCancelResponse(APIModel):
+    task_id: str = Field(min_length=1)
+    status: TaskStatus
 
 
 class ErrorResponse(APIModel):
@@ -123,3 +148,44 @@ class TaskTraceResponse(APIModel):
     tool_calls: list[ToolCallTrace] = Field(default_factory=list)
     llm_usage: list[LLMUsageTrace] = Field(default_factory=list)
     messages: list[MessageTrace] = Field(default_factory=list)
+
+
+class LLMSettingsView(APIModel):
+    """Model endpoint shown to the settings drawer, never with the raw key."""
+
+    base_url: str
+    model: str
+    api_key_masked: str | None = None
+    has_api_key: bool = False
+
+
+class NCBISettingsView(APIModel):
+    email: str
+    api_key_masked: str | None = None
+    has_api_key: bool = False
+
+
+class SettingsView(APIModel):
+    llm: LLMSettingsView
+    ncbi: NCBISettingsView
+    env_file: str
+    restart_required: bool = False
+
+
+class LLMSettingsUpdate(APIModel):
+    """Missing or empty secret means "keep the stored value"."""
+
+    base_url: str | None = None
+    model: str | None = None
+    api_key: str | None = None
+
+
+class NCBISettingsUpdate(APIModel):
+    email: str | None = None
+    api_key: str | None = None
+
+
+class SettingsUpdate(APIModel):
+    llm: LLMSettingsUpdate | None = None
+    ncbi: NCBISettingsUpdate | None = None
+    verify: bool = True

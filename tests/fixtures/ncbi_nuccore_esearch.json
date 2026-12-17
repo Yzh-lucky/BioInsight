@@ -1,0 +1,14 @@
+{
+  "header": {
+    "type": "esearch",
+    "version": "0.3"
+  },
+  "esearchresult": {
+    "count": "3",
+    "retmax": "100",
+    "retstart": "0",
+    "idlist": ["1808862652", "1889514023", "2246031143"],
+    "translationset": [],
+    "querytranslation": "7157[gene] AND srcdb_refseq[prop] AND biomol_mrna[prop]"
+  }
+}

@@ -26,6 +26,19 @@ def _env_files() -> tuple[Path, ...]:
     return (Path(".env"), data_dir / ".env")
 
 
+def writable_env_file() -> Path:
+    """Return the `.env` file that overrides everything else for this process.
+
+    pydantic-settings reads later entries with higher priority, so the desktop data
+    directory wins when the shell configured one.
+    """
+
+    data_dir = _data_dir()
+    if data_dir is None:
+        return Path(".env").resolve()
+    return (data_dir / ".env").resolve()
+
+
 class Settings(BaseSettings):
     """Runtime configuration loaded from environment variables and `.env`."""
 
@@ -55,7 +68,14 @@ class Settings(BaseSettings):
     artifact_dir: Path = Path("./data/artifacts")
 
     agent_max_steps: int = Field(default=12, gt=0, le=100)
+    agent_max_concurrent_tasks: int = Field(default=3, ge=1, le=16)
     tool_max_retries: int = Field(default=2, ge=0, le=10)
+    # 追问复用历史证据时，超过这个天数的文献结论要在答案里标注为过期
+    evidence_max_age_days: int = Field(default=30, ge=1, le=3650)
+    # NCBI 建议无 API key 时不超过 3 次/秒，有 key 可放宽
+    ncbi_requests_per_second: float = Field(default=3.0, gt=0, le=50)
+    # 同一 URL+参数在该时间窗内直接走缓存；设为 0 关闭缓存
+    ncbi_cache_ttl_seconds: int = Field(default=1800, ge=0, le=86400)
 
     @field_validator("log_level")
     @classmethod

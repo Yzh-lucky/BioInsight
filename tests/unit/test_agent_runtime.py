@@ -8,13 +8,21 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from bioinsight.agent.context import ContextResolver
 from bioinsight.agent.planner import ExecutionPlan, PlannedStep
 from bioinsight.agent.runtime import AgentRuntime
 from bioinsight.agent.state import TaskRunResult
 from bioinsight.config import Settings
 from bioinsight.core.errors import ErrorCode
 from bioinsight.domain.enums import StepStatus, TaskStatus
-from bioinsight.domain.models import GeneRecord, SequenceArtifact, ToolError, ToolResult
+from bioinsight.domain.models import (
+    GeneRecord,
+    LiteratureArticle,
+    SequenceArtifact,
+    TaskState,
+    ToolError,
+    ToolResult,
+)
 from bioinsight.llm.schemas import LLMMessage, LLMResult, TokenUsage
 from bioinsight.storage.db import init_db
 from bioinsight.storage.repositories import (
@@ -29,6 +37,8 @@ from bioinsight.tools.registry import ToolRegistry
 
 class SearchInput(BaseModel):
     query: str
+    retstart: int = 0
+    max_results: int = 5
 
 
 class DetailsInput(BaseModel):
@@ -156,6 +166,8 @@ def runtime_for(
     configured: Settings,
     gateway: FakeGateway,
     tools: list[ScriptedTool],
+    *,
+    context_resolver: ContextResolver | None = None,
 ) -> AgentRuntime:
     registry = ToolRegistry()
     for tool in tools:
@@ -166,6 +178,7 @@ def runtime_for(
         registry=registry,
         task_repository=TaskRepository(db_session),
         tool_call_repository=ToolCallRepository(db_session),
+        context_resolver=context_resolver,
         retry_backoff_seconds=0,
     )
 
@@ -237,6 +250,7 @@ async def test_run_turn_completes_plan_and_persists_steps_evidence_and_artifact(
     state = TaskRepository(db_session).get_state("task-1")
     assert state is not None
     assert state.status is TaskStatus.COMPLETED
+    assert state.evidence[0].origin_task_id == "task-1"
     assert state.step_count == 2
     assert [step.status for step in state.steps] == [
         StepStatus.COMPLETED,
@@ -479,6 +493,298 @@ async def test_runtime_resolves_dependency_output_placeholders(db_session: Sessi
 
 
 @pytest.mark.asyncio
+async def test_runtime_resolves_angle_bracket_placeholder_notation(db_session: Session) -> None:
+    """规划器把元变量写进字面量（$<step>.field）时仍要解析成上游输出。"""
+
+    gateway = FakeGateway(
+        [
+            intent_payload(user_intent="sequence_retrieval"),
+            {
+                "steps": [
+                    {
+                        "step_id": "lookup",
+                        "tool_name": "resolve_gene",
+                        "args": {"gene_symbol": "TP53", "species": "human"},
+                        "depends_on": [],
+                        "purpose": "Resolve TP53.",
+                    },
+                    {
+                        "step_id": "fetch",
+                        "tool_name": "get_sequence",
+                        "args": {
+                            "gene_id": "$<lookup>.gene_id",
+                            "species": "human",
+                            "sequence_type": "cdna",
+                            "format": "fasta",
+                        },
+                        "depends_on": ["lookup"],
+                        "purpose": "Fetch the resolved gene sequence.",
+                    },
+                ]
+            },
+        ]
+    )
+    gene_tool = ScriptedTool(
+        name="resolve_gene",
+        input_model=GeneInput,
+        results=[
+            success(
+                GeneRecord(
+                    gene_id="7157",
+                    official_symbol="TP53",
+                    species="human",
+                    source_url="https://example.test/gene/7157",
+                ),
+                source="NCBI",
+            )
+        ],
+    )
+    sequence_tool = ScriptedTool(
+        name="get_sequence",
+        input_model=SequenceInput,
+        results=[success({"fetched": True}, source="NCBI")],
+    )
+    runtime = runtime_for(db_session, settings(), gateway, [gene_tool, sequence_tool])
+
+    result = await runtime.run_turn(
+        session_id="session-1",
+        task_id="task-bracket-placeholder",
+        user_message="Fetch TP53 sequence.",
+        trace_id="trace-bracket-placeholder",
+    )
+
+    assert result.status is TaskStatus.COMPLETED
+    assert len(sequence_tool.received_arguments) == 1
+    sequence_arguments = sequence_tool.received_arguments[0]
+    assert isinstance(sequence_arguments, SequenceInput)
+    assert sequence_arguments.gene_id == "7157"
+
+
+@pytest.mark.asyncio
+async def test_runtime_rejects_malformed_placeholder_before_calling_tool(
+    db_session: Session,
+) -> None:
+    """残缺的占位符要报模型输出异常，而不是把字面量当参数喂给工具。"""
+
+    gateway = FakeGateway(
+        [
+            intent_payload(user_intent="sequence_retrieval"),
+            {
+                "steps": [
+                    {
+                        "step_id": "lookup",
+                        "tool_name": "resolve_gene",
+                        "args": {"gene_symbol": "TP53", "species": "human"},
+                        "depends_on": [],
+                        "purpose": "Resolve TP53.",
+                    },
+                    {
+                        "step_id": "fetch",
+                        "tool_name": "get_sequence",
+                        "args": {
+                            "gene_id": "$lookup",
+                            "species": "human",
+                            "sequence_type": "cdna",
+                            "format": "fasta",
+                        },
+                        "depends_on": ["lookup"],
+                        "purpose": "Fetch the resolved gene sequence.",
+                    },
+                ]
+            },
+        ]
+    )
+    gene_tool = ScriptedTool(
+        name="resolve_gene",
+        input_model=GeneInput,
+        results=[
+            success(
+                GeneRecord(
+                    gene_id="7157",
+                    official_symbol="TP53",
+                    species="human",
+                    source_url="https://example.test/gene/7157",
+                ),
+                source="NCBI",
+            )
+        ],
+    )
+    sequence_tool = ScriptedTool(
+        name="get_sequence",
+        input_model=SequenceInput,
+        results=[success({"fetched": True}, source="NCBI")],
+    )
+    runtime = runtime_for(db_session, settings(), gateway, [gene_tool, sequence_tool])
+
+    result = await runtime.run_turn(
+        session_id="session-1",
+        task_id="task-malformed-placeholder",
+        user_message="Fetch TP53 sequence.",
+        trace_id="trace-malformed-placeholder",
+    )
+
+    assert result.status is TaskStatus.FAILED
+    assert result.errors[0].code is ErrorCode.INVALID_MODEL_OUTPUT
+    assert "malformed output reference" in result.errors[0].message
+    assert sequence_tool.received_arguments == []
+
+
+@pytest.mark.asyncio
+async def test_model_clarification_is_ignored_when_pmid_is_known(db_session: Session) -> None:
+    """模型反问不代表真的缺信息：PMID 已确定时照样执行。"""
+
+    gateway = FakeGateway(
+        [
+            {
+                "user_intent": "literature_search",
+                "entities": {"pmid": "41272918"},
+                "assumptions": [],
+                "clarification_needed": "Which article do you mean?",
+            },
+        ]
+    )
+    details_tool = ScriptedTool(
+        name="get_article_details",
+        input_model=DetailsInput,
+        results=[success({"pmid": "41272918"}, source="PubMed")],
+    )
+    runtime = runtime_for(db_session, settings(), gateway, [details_tool])
+
+    result = await runtime.run_turn(
+        session_id="session-1",
+        task_id="task-clarify-suppressed",
+        user_message="PMID 41272918的摘要",
+        trace_id="trace-clarify-suppressed",
+    )
+
+    assert result.status is TaskStatus.COMPLETED
+    assert len(details_tool.received_arguments) == 1
+
+
+@pytest.mark.asyncio
+async def test_model_clarification_is_kept_when_nothing_is_known(db_session: Session) -> None:
+    gateway = FakeGateway(
+        [
+            {
+                "user_intent": "other",
+                "entities": {},
+                "assumptions": [],
+                "clarification_needed": "请明确你要查询的基因或文献主题。",
+            },
+        ]
+    )
+    runtime = runtime_for(db_session, settings(), gateway, [])
+
+    result = await runtime.run_turn(
+        session_id="session-1",
+        task_id="task-clarify-kept",
+        user_message="帮我看看那个",
+        trace_id="trace-clarify-kept",
+    )
+
+    assert result.status is TaskStatus.WAITING_FOR_CLARIFICATION
+
+
+@pytest.mark.asyncio
+async def test_known_pmid_fetches_details_without_searching(db_session: Session) -> None:
+    """PMID 已明确时直接取详情，不能把 PMID 丢给 PubMed 做自由文本检索。"""
+
+    gateway = FakeGateway(
+        [
+            {
+                "user_intent": "literature_search",
+                "entities": {"pmid": "41272918"},
+                "assumptions": [],
+                "clarification_needed": None,
+            },
+        ]
+    )
+    search_tool = ScriptedTool(
+        name="search_literature",
+        input_model=SearchInput,
+        results=[success(SearchResult(pmids=["111"], count=1), source="PubMed")],
+    )
+    details_tool = ScriptedTool(
+        name="get_article_details",
+        input_model=DetailsInput,
+        results=[success({"pmid": "41272918"}, source="PubMed")],
+    )
+    runtime = runtime_for(db_session, settings(), gateway, [search_tool, details_tool])
+
+    result = await runtime.run_turn(
+        session_id="session-1",
+        task_id="task-known-pmid",
+        user_message="PMID 41272918的文献摘要是什么",
+        trace_id="trace-known-pmid",
+    )
+
+    assert result.status is TaskStatus.COMPLETED
+    assert gateway.calls == 1, "规划器不应被调用"
+    assert search_tool.received_arguments == []
+    assert len(details_tool.received_arguments) == 1
+    assert details_tool.received_arguments[0].pmids == ["41272918"]
+
+
+@pytest.mark.asyncio
+async def test_known_pmid_still_plans_when_sequence_is_requested(db_session: Session) -> None:
+    """带序列诉求时不能短路成只取文献详情。"""
+
+    gateway = FakeGateway(
+        [
+            {
+                "user_intent": "combined",
+                "entities": {
+                    "pmid": "41272918",
+                    "gene_symbol": "TP53",
+                    "species": "human",
+                    "sequence_type": "cdna",
+                },
+                "assumptions": [],
+                "clarification_needed": None,
+            },
+            {
+                "steps": [
+                    {
+                        "step_id": "lookup",
+                        "tool_name": "resolve_gene",
+                        "args": {"gene_symbol": "TP53", "species": "human"},
+                        "depends_on": [],
+                        "purpose": "Resolve TP53.",
+                    }
+                ]
+            },
+        ]
+    )
+    gene_tool = ScriptedTool(
+        name="resolve_gene",
+        input_model=GeneInput,
+        results=[
+            success(
+                GeneRecord(
+                    gene_id="7157",
+                    official_symbol="TP53",
+                    species="human",
+                    source_url="https://example.test/gene/7157",
+                ),
+                source="NCBI",
+            )
+        ],
+    )
+    runtime = runtime_for(db_session, settings(), gateway, [gene_tool])
+
+    result = await runtime.run_turn(
+        session_id="session-1",
+        task_id="task-pmid-combined",
+        user_message="PMID 41272918 这篇文献里的 TP53 序列是什么",
+        trace_id="trace-pmid-combined",
+    )
+
+    assert result.status is TaskStatus.COMPLETED
+    assert gateway.calls == 2, "combined 意图仍应交给规划器"
+    assert len(gene_tool.received_arguments) == 1
+
+
+@pytest.mark.asyncio
 async def test_runtime_converts_empty_upstream_output_to_not_found(db_session: Session) -> None:
     gateway = FakeGateway(
         [
@@ -529,7 +835,7 @@ async def test_runtime_converts_empty_upstream_output_to_not_found(db_session: S
 
     assert result.status is TaskStatus.FAILED
     assert result.errors[0].code is ErrorCode.NOT_FOUND
-    assert "empty" in result.errors[0].message
+    assert "没有可展示的结果" in result.errors[0].message
     assert details_tool.received_arguments == []
     state = TaskRepository(db_session).get_state("task-empty-upstream")
     assert state is not None
@@ -590,3 +896,185 @@ async def test_runtime_checks_step_dependencies_before_execution(
     state = TaskRepository(db_session).get_state("task-dependency")
     assert state is not None
     assert state.steps[0].status is StepStatus.SKIPPED
+
+@pytest.mark.asyncio
+async def test_more_results_reuses_saved_query_and_offset(db_session: Session) -> None:
+    repository = TaskRepository(db_session)
+    repository.save(
+        TaskState(
+            session_id="session-1",
+            task_id="task-previous",
+            user_intent="previous search",
+            last_literature_query="TP53 cancer",
+            literature_next_offset=5,
+            status=TaskStatus.COMPLETED,
+        )
+    )
+
+    search_tool = ScriptedTool(
+        name="search_literature",
+        input_model=SearchInput,
+        results=[success(SearchResult(pmids=["99999999"], count=42), source="PubMed")],
+    )
+    details_tool = ScriptedTool(
+        name="get_article_details",
+        input_model=DetailsInput,
+        results=[
+            success(
+                [LiteratureArticle(pmid="99999999", title="Follow-up article")],
+                source="PubMed",
+            )
+        ],
+    )
+    gateway = FakeGateway([])
+    resolver = ContextResolver(repository, SessionRepository(db_session))
+    runtime = runtime_for(
+        db_session,
+        settings(),
+        gateway,
+        [search_tool, details_tool],
+        context_resolver=resolver,
+    )
+
+    result = await runtime.run_turn(
+        session_id="session-1",
+        task_id="task-more",
+        user_message="再来 10 篇",
+    )
+
+    assert result.status is TaskStatus.COMPLETED
+    assert gateway.calls == 0
+    search_arguments = search_tool.received_arguments[0]
+    assert search_arguments.query == "TP53 cancer"
+    assert search_arguments.retstart == 5
+    assert search_arguments.max_results == 10
+    state = repository.get_state("task-more")
+    assert state is not None
+    assert state.literature_next_offset == 6
+
+@pytest.mark.asyncio
+async def test_empty_search_result_is_broadened_once(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    search_tool = ScriptedTool(
+        name="search_literature",
+        input_model=SearchInput,
+        results=[
+            success(SearchResult(pmids=[], count=0), source="PubMed"),
+            success(SearchResult(pmids=["12345678"], count=1), source="PubMed"),
+        ],
+    )
+    details_tool = ScriptedTool(
+        name="get_article_details",
+        input_model=DetailsInput,
+        results=[
+            success(
+                [LiteratureArticle(pmid="12345678", title="TP53 study")],
+                source="PubMed",
+            )
+        ],
+    )
+    gateway = FakeGateway(
+        [
+            intent_payload(),
+            {
+                "steps": [
+                    {
+                        "step_id": "search-step",
+                        "tool_name": "search_literature",
+                        "args": {"query": "very narrow query"},
+                        "depends_on": [],
+                        "purpose": "Find literature.",
+                    },
+                    {
+                        "step_id": "details-step",
+                        "tool_name": "get_article_details",
+                        "args": {"pmids": "$search-step.pmids"},
+                        "depends_on": ["search-step"],
+                        "purpose": "Load abstracts.",
+                    },
+                ],
+                "clarification_needed": None,
+            },
+        ]
+    )
+    runtime = runtime_for(db_session, settings(), gateway, [search_tool, details_tool])
+
+    async def fake_broaden(*, task_id: str, query: str) -> str:
+        del task_id, query
+        return "TP53"
+
+    monkeypatch.setattr(runtime.planner, "broaden_query", fake_broaden)
+
+    result = await runtime.run_turn(
+        session_id="session-1",
+        task_id="task-broaden",
+        user_message="Find recent TP53 papers.",
+    )
+
+    assert result.status is TaskStatus.COMPLETED
+    assert search_tool.calls == 2
+    assert search_tool.received_arguments[0].query == "very narrow query"
+    assert search_tool.received_arguments[1].query == "TP53"
+
+
+@pytest.mark.asyncio
+async def test_empty_search_fails_after_single_repair_attempt(
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    search_tool = ScriptedTool(
+        name="search_literature",
+        input_model=SearchInput,
+        results=[
+            success(SearchResult(pmids=[], count=0), source="PubMed"),
+            success(SearchResult(pmids=[], count=0), source="PubMed"),
+        ],
+    )
+    details_tool = ScriptedTool(
+        name="get_article_details",
+        input_model=DetailsInput,
+        results=[success({"unused": True}, source="PubMed")],
+    )
+    gateway = FakeGateway(
+        [
+            intent_payload(),
+            {
+                "steps": [
+                    {
+                        "step_id": "search-step",
+                        "tool_name": "search_literature",
+                        "args": {"query": "very narrow query"},
+                        "depends_on": [],
+                        "purpose": "Find literature.",
+                    },
+                    {
+                        "step_id": "details-step",
+                        "tool_name": "get_article_details",
+                        "args": {"pmids": "$search-step.pmids"},
+                        "depends_on": ["search-step"],
+                        "purpose": "Load abstracts.",
+                    },
+                ],
+                "clarification_needed": None,
+            },
+        ]
+    )
+    runtime = runtime_for(db_session, settings(), gateway, [search_tool, details_tool])
+
+    async def fake_broaden(*, task_id: str, query: str) -> str:
+        del task_id, query
+        return "TP53"
+
+    monkeypatch.setattr(runtime.planner, "broaden_query", fake_broaden)
+
+    result = await runtime.run_turn(
+        session_id="session-1",
+        task_id="task-broaden-fail",
+        user_message="Find recent TP53 papers.",
+    )
+
+    assert result.status is TaskStatus.FAILED
+    assert search_tool.calls == 2
+    assert result.errors[0].code is ErrorCode.NOT_FOUND

@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>BioInsight 使用案例</title>
+<style>
+  :root {
+    --bg: #0c0f11;
+    --panel: #12171a;
+    --panel-soft: #161c20;
+    --text: #e6ecef;
+    --text-muted: #8b979c;
+    --primary: #37ae92;
+    --border: rgba(255, 255, 255, 0.09);
+    --mono: ui-monospace, SFMono-Regular, "Cascadia Mono", Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: radial-gradient(1200px 600px at 15% -10%, rgba(55, 174, 146, 0.12), transparent 60%), var(--bg);
+    color: var(--text);
+    font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    font-size: 14px;
+    line-height: 1.7;
+  }
+  .page { max-width: 980px; margin: 0 auto; padding: 40px 28px 80px; }
+  .topbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 28px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; letter-spacing: 0.2px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--primary); box-shadow: 0 0 14px rgba(55, 174, 146, 0.6); }
+  .back {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 7px 14px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--panel);
+    color: var(--text); text-decoration: none; font-size: 13px;
+  }
+  .back:hover { border-color: rgba(55, 174, 146, 0.55); color: var(--primary); }
+  h1 { font-size: 26px; margin: 0 0 8px; }
+  h2 { font-size: 16px; margin: 34px 0 14px; color: var(--text); }
+  h3 { font-size: 14px; margin: 0 0 6px; }
+  p { margin: 0 0 10px; color: var(--text-muted); }
+  .lead { color: var(--text-muted); max-width: 640px; }
+  .toc { display: flex; flex-wrap: wrap; gap: 8px; margin: 18px 0 6px; }
+  .toc a {
+    font-size: 12px; padding: 4px 10px; border-radius: 999px;
+    border: 1px solid var(--border); color: var(--text-muted); text-decoration: none;
+  }
+  .toc a:hover { color: var(--primary); border-color: rgba(55, 174, 146, 0.5); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    padding: 18px 18px 16px;
+  }
+  .card .tag { font-size: 11px; color: var(--primary); letter-spacing: 0.4px; }
+  .ask {
+    margin: 10px 0 8px; padding: 10px 12px; border-radius: 8px;
+    background: var(--panel-soft); border-left: 2px solid var(--primary);
+    font-family: inherit; color: var(--text); font-size: 13px;
+  }
+  .expect { font-size: 13px; color: var(--text-muted); margin: 0; }
+  .expect b { color: var(--text); font-weight: 500; }
+  ul { margin: 6px 0 0; padding-left: 18px; color: var(--text-muted); }
+  li { margin: 3px 0; }
+  code { font-family: var(--mono); font-size: 12px; color: #b7e6d9; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--text-muted); font-weight: 500; font-size: 12px; }
+  td { color: var(--text); }
+  .note { font-size: 12px; color: var(--text-muted); margin-top: 16px; }
+  .flow { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; }
+  .flow span { font-size: 12px; padding: 5px 10px; border-radius: 6px; background: var(--panel-soft); border: 1px solid var(--border); color: var(--text-muted); }
+  footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--border); font-size: 12px; color: var(--text-muted); display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="topbar">
+    <div class="brand"><span class="dot"></span>BioInsight</div>
+    <a class="back" href="./">← 返回工作台</a>
+  </div>
+
+  <h1>使用案例</h1>
+  <p class="lead">
+    BioInsight 是一个“证据优先”的生物医学检索工作台：只使用 PubMed 与 NCBI 的真实返回作答，
+    每条结论都附带 PMID、DOI 或 accession，并提供可下载的 FASTA 文件。
+    中文问题会先被改写成 PubMed 能命中的英文检索式，检索为空时会自动放宽一次。
+    下面这些提问可以直接复制到输入框里执行。
+  </p>
+
+  <div class="toc">
+    <a href="#start">快速开始</a>
+    <a href="#cases">九个典型场景</a>
+    <a href="#phrasing">等价问法</a>
+    <a href="#evidence">证据与导出</a>
+    <a href="#limits">能力边界</a>
+    <a href="#failure">失败提示</a>
+  </div>
+
+  <h2 id="start">快速开始</h2>
+  <div class="flow">
+    <span>① 新会话</span><span>② 描述基因 + 物种 + 想要什么</span><span>③ 看答案右上角的引用</span><span>④ 用“第几篇 / 换成小鼠”继续追问</span>
+  </div>
+
+  <h2 id="cases">九个典型场景</h2>
+  <div class="grid">
+    <div class="card">
+      <div class="tag">场景 01 · 文献速览</div>
+      <h3>先摸清某个基因最近的研究</h3>
+      <div class="ask">查询人类 TP53 的最新文献</div>
+      <p class="expect">返回 <b>PMID 列表 + 标题/期刊/日期</b>，正文里的每个结论都带编号引用；右侧“证据检查器”可核对来源。</p>
+    </div>
+
+    <div class="card">
+      <div class="tag">场景 02 · 单篇精读</div>
+      <h3>手里已有 PMID，只想看这一篇</h3>
+      <div class="ask">PMID 42196600 的文献摘要是什么</div>
+      <p class="expect">直接取该篇详情，<b>不会再做关键词检索</b>，证据面板只出现这一条。</p>
+    </div>
+
+    <div class="card">
+      <div class="tag">场景 03 · 摘要翻译</div>
+      <h3>把已读过的摘要转成中文</h3>
+      <div class="ask">把第一篇的摘要翻译成中文</div>
+      <p class="expect">复用上一轮已保存的摘要（不重复联网），并标注“<b>历史证据 · 检索于 …</b>”。</p>
+    </div>
+
+    <div class="card">
+      <div class="tag">场景 04 · 标准转录本</div>
+      <h3>拿到可直接用于实验设计的 cDNA</h3>
+      <div class="ask">获取人类 TP53 的标准转录本序列</div>
+      <p class="expect">返回 <b>NM_000546.6</b>（2512 bp），附长度、校验和与 FASTA 下载。</p>
+    </div>
+
+    <div class="card">
+      <div class="tag">场景 05 · 基因组与蛋白</div>
+      <h3>需要基因区定位或蛋白序列</h3>
+      <div class="ask">给出人类 TP53 的基因组序列和蛋白序列</div>
+      <p class="expect">分别返回 <b>NG_</b>（基因区）与 <b>NP_</b>（蛋白）记录；小鼠无 RefSeq 基因区记录时会明确提示，不会下载整条染色体。</p>
+    </div>
+
+    <div class="card">
+      <div class="tag">场景 06 · 多轮与并行</div>
+      <h3>边等结果边开新任务</h3>
+      <div class="ask">换成小鼠，只要蛋白序列</div>
+      <p class="expect">自动承接上一轮的基因并切换物种；也可以<b>新建会话并行跑另一个问题</b>，两个任务互不打断。</p>
+    </div>
+
+    <div class="card">
+      <div class="tag">场景 07 · 中文主题检索</div>
+      <h3>用中文描述研究方向</h3>
+      <div class="ask">胆管癌手术治疗进展</div>
+      <p class="expect">主题会被翻译成英文检索式（含 MeSH 与字段标签）再查 PubMed，<b>不再是中文词直接丢进去零命中</b>；检索式为空时还会自动放宽一次。</p>
+    </div>
+
+    <div class="card">
+      <div class="tag">场景 08 · 继续翻页</div>
+      <h3>上一批不够，继续往后取</h3>
+      <div class="ask">再来 10 篇</div>
+      <p class="expect">沿用上一轮的检索式，从上次结束的位置往后取，<b>不会重复前 5 篇</b>；每篇带有“综述 / 随机对照试验 / Meta 分析”等证据类型标签。</p>
+    </div>
+
+    <div class="card">
+      <div class="tag">场景 09 · 文献里的基因</div>
+      <h3>从文献跳到序列</h3>
+      <div class="ask">PMID 42196600 里研究的基因，给我它的小鼠 cDNA 序列</div>
+      <p class="expect">先从文献标题与摘要里确定基因符号，再解析成 Gene ID 并取小鼠序列；<b>不用自己抄基因名</b>。文献里出现多个候选基因时会让你指定。</p>
+    </div>
+  </div>
+
+  <h2 id="phrasing">同一件事，换个说法也认</h2>
+  <table>
+    <thead><tr><th>意图</th><th>可以直接这样说</th></tr></thead>
+    <tbody>
+      <tr><td>指定文献</td><td><code>PMID 42196600</code> · <code>PMID：42196600</code> · <code>PMID为42196600</code> · <code>42196600 这篇文献</code> · <code>帮我看看 42196600 这篇</code></td></tr>
+      <tr><td>选第几篇</td><td><code>第一篇</code> · <code>第 3 条</code> · <code>第十一篇</code> · <code>最后一篇</code> · <code>倒数第二篇</code>（<code>第一个基因</code> 不会被当成文献序号）</td></tr>
+      <tr><td>继续取文献</td><td><code>再来 10 篇</code> · <code>还有更多吗</code> · <code>继续找</code> · <code>下一页</code>（需在本会话先做过一次文献检索）</td></tr>
+      <tr><td>中文主题</td><td><code>胆管癌手术治疗进展</code> · <code>CAR-T 治疗实体瘤的副作用</code>（自动转英文检索式）</td></tr>
+      <tr><td>文献内基因</td><td><code>这篇文献里的基因的小鼠 cDNA</code> · <code>PMID 42196600 研究的基因，取人源蛋白序列</code></td></tr>
+      <tr><td>方法细节</td><td><code>这篇文献的样本量和方法是什么</code> · <code>用了多少例患者</code>（有 PMC 全文时会读取正文段落）</td></tr>
+      <tr><td>翻译</td><td><code>翻译摘要</code> · <code>译成中文</code> · <code>写成中文</code> · <code>中文版本</code></td></tr>
+      <tr><td>序列类型</td><td><code>转录本 / mRNA / cDNA / ORF</code> → cDNA　<code>基因组 / gDNA</code> → 基因区　<code>蛋白 / 氨基酸</code> → 蛋白</td></tr>
+      <tr><td>切换物种</td><td><code>换成小鼠</code> · <code>改回人类</code> · <code>human 版本</code></td></tr>
+      <tr><td>重试</td><td><code>重试</code> · <code>重新跑一遍</code> · <code>再执行一遍</code> · <code>再试一次</code></td></tr>
+    </tbody>
+  </table>
+
+  <h2 id="evidence">证据与导出</h2>
+  <div class="grid">
+    <div class="card">
+      <div class="tag">证据检查器</div>
+      <h3>每条结论都能回到原文</h3>
+      <p class="expect">点击正文里的引用编号会高亮右侧对应的证据项；证据项显示 PMID、期刊、日期、<b>证据类型标签</b>（综述 / 随机对照试验 / Meta 分析）以及是“本轮新增”还是“历史证据”。</p>
+    </div>
+    <div class="card">
+      <div class="tag">导出</div>
+      <h3>把证据带走</h3>
+      <p class="expect">证据面板顶部有 <b>导出 Markdown</b> 与 <b>导出 BibTeX</b> 两个按钮，导出内容直接取自落库证据，与界面显示的引用完全一致，不会重新联网。</p>
+    </div>
+    <div class="card">
+      <div class="tag">全文</div>
+      <h3>摘要不够时读正文</h3>
+      <p class="expect">提问涉及方法、样本量、剂量或统计口径时，会尝试读取 PMC 全文片段（最多 6 段、约 6000 字），并在答案里以同一引用编号标注。没有开放全文时明确说明只有摘要。</p>
+    </div>
+  </div>
+
+  <h2 id="failure">失败提示与对应动作</h2>
+  <table>
+    <thead><tr><th>你会看到</th><th>原因与建议</th></tr></thead>
+    <tbody>
+      <tr><td>模型账户余额不足…</td><td>上游模型账号余额或额度问题，充值或更换 API Key 后重试，不会反复重试浪费额度。</td></tr>
+      <tr><td>检索没有返回可用记录…</td><td>已自动放宽一次检索式仍然为空，换更常见的英文关键词或补充基因 / 主题。</td></tr>
+      <tr><td>没有找到匹配内容…</td><td>基因符号、PMID 或序列类型对不上，确认拼写或改用标准符号（如 <code>TP53</code>）。</td></tr>
+      <tr><td>多个候选基因，无法唯一确定</td><td>文献里出现多个基因符号，直接指定一个再看。</td></tr>
+      <tr><td>请明确你指的是哪个基因</td><td>既没有基因名也没有可解析的文献，补上基因或 PMID 即可。</td></tr>
+    </tbody>
+  </table>
+
+  <h2 id="limits">能力边界</h2>
+  <ul>
+    <li>数据源只有 <b>PubMed</b>、<b>PMC 开放全文</b> 与 <b>NCBI</b>（Gene / RefSeq），不联网检索其他网站。</li>
+    <li>物种仅支持 <b>human</b> 与 <b>mouse</b>；其他物种请先换成这两个之一。</li>
+    <li>序列只有 RefSeq 的 <b>cDNA / 基因区 / 蛋白</b>，不做 BLAST、引物设计或序列比对。</li>
+    <li>不支持变异、表达量、通路富集、蛋白结构等分析；这类问题会得到明确的能力说明。</li>
+    <li>“再来 N 篇”沿用上一次的检索式，单次最多 25 篇；换主题请直接重新提问。</li>
+    <li>文献里的基因靠标题与摘要中的符号识别；摘要里没写基因符号时无法自动推断，需要你指定。</li>
+    <li>答案不补充模型自身记忆的事实；复用的历史证据超过 30 天会被标注为“可能过期”。</li>
+    <li>只给“最新文献”而不给基因或主题时，系统会反问，这是为了避免泛泛而谈。</li>
+  </ul>
+
+  <p class="note">
+    提示：一次把“物种 + 基因 + 想要什么”说清楚，成功率最高；追问时用“第几篇 / 换成小鼠 / 它的摘要”这类短句即可承接上下文。
+  </p>
+
+  <footer>
+    <span>BioInsight v0.1.0 · 证据优先的生物医学检索工作台</span>
+    <a class="back" href="./">返回工作台</a>
+  </footer>
+</div>
+</body>
+</html>

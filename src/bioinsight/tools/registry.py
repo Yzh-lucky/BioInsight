@@ -1,4 +1,6 @@
 from dataclasses import dataclass
+from inspect import isawaitable
+from typing import Any
 
 from pydantic import BaseModel
 
@@ -18,6 +20,12 @@ class ToolRegistry:
 
     def __init__(self) -> None:
         self._tools: dict[str, ToolRegistration] = {}
+        self._closables: list[Any] = []
+
+    def add_closable(self, resource: Any) -> None:
+        """登记与工具共享资源（如 NCBI fetcher），随 registry 一起关闭。"""
+
+        self._closables.append(resource)
 
     def register(self, tool: AnyTool) -> ToolRegistration:
         if tool.name in self._tools:
@@ -39,3 +47,22 @@ class ToolRegistry:
 
     def names(self) -> tuple[str, ...]:
         return tuple(self._tools)
+
+    async def aclose(self) -> None:
+        """Close tools that hold HTTP clients; tools without aclose are skipped."""
+
+        for registration in self._tools.values():
+            aclose = getattr(registration.tool, "aclose", None)
+            if aclose is None:
+                continue
+            result: Any = aclose()
+            if isawaitable(result):
+                await result
+
+        for resource in self._closables:
+            aclose = getattr(resource, "aclose", None)
+            if aclose is None:
+                continue
+            result = aclose()
+            if isawaitable(result):
+                await result

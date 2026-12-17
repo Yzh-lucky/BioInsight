@@ -85,6 +85,33 @@ async def test_search_literature_parses_pmids_and_sends_expected_request(
 
 
 @pytest.mark.asyncio
+async def test_search_literature_sends_retstart_only_when_paging(settings: Settings) -> None:
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(
+            200,
+            json={"esearchresult": {"count": "42", "idlist": ["12345678"]}},
+        )
+
+    tool, client = build_tool(settings, httpx.MockTransport(handler))
+    async with client:
+        await tool.search_literature(
+            PubMedSearchInput(query="TP53", max_results=10),
+            ToolContext(trace_id="trace-page-1"),
+        )
+        await tool.search_literature(
+            PubMedSearchInput(query="TP53", max_results=10, retstart=10),
+            ToolContext(trace_id="trace-page-2"),
+        )
+
+    assert "retstart" not in captured[0].url.params
+    assert captured[1].url.params["retstart"] == "10"
+    assert captured[1].url.params["retmax"] == "10"
+
+
+@pytest.mark.asyncio
 async def test_search_literature_returns_empty_result(settings: Settings) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(

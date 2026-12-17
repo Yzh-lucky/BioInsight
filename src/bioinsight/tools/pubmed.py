@@ -10,15 +10,19 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from bioinsight.config import Settings
 from bioinsight.core.errors import ErrorCode
-from bioinsight.domain.models import LiteratureArticle, ToolResult
+from bioinsight.domain.models import FullTextSection, LiteratureArticle, ToolResult
 from bioinsight.domain.models import ToolError as ToolErrorPayload
 from bioinsight.tools.base import ToolContext
+from bioinsight.tools.ncbi_http import NcbiFetcher
 
 _SORT_PARAMETERS = {
     "pub_date_desc": "pub date",
     "relevance": "relevance",
 }
 _PMID_PATTERN = re.compile(r"^\d+$")
+# 全文只作为证据增强：段落数与总字数都要设上限，避免把整篇文章塞进模型上下文
+_MAX_FULL_TEXT_SECTIONS = 6
+_MAX_FULL_TEXT_CHARS = 6000
 
 
 class PubMedSearchInput(BaseModel):
@@ -28,6 +32,7 @@ class PubMedSearchInput(BaseModel):
     date_from: date | None = None
     date_to: date | None = None
     max_results: int = Field(default=5, ge=1, le=100)
+    retstart: int = Field(default=0, ge=0, le=9999)
     sort: Literal["pub_date_desc", "relevance"] = "pub_date_desc"
 
     @model_validator(mode="after")
@@ -62,13 +67,20 @@ class PubMedSearchTool:
         settings: Settings,
         *,
         client: httpx.AsyncClient | None = None,
+        fetcher: NcbiFetcher | None = None,
         base_url: str = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi",
         timeout_seconds: float = 15.0,
     ) -> None:
         self.settings = settings
         self.base_url = base_url
-        self.client = client or httpx.AsyncClient(timeout=timeout_seconds)
-        self._owns_client = client is None
+        if fetcher is not None:
+            self.fetcher = fetcher
+            self.client = None
+            self._owns_client = False
+        else:
+            self.client = client or httpx.AsyncClient(timeout=timeout_seconds)
+            self._owns_client = client is None
+            self.fetcher = NcbiFetcher(self.client)
 
     async def run(
         self,
@@ -84,7 +96,9 @@ class PubMedSearchTool:
     ) -> ToolResult[SearchResult]:
         del context
         try:
-            response = await self.client.get(self.base_url, params=self._build_params(arguments))
+            response = await self.fetcher.get(
+                self.base_url, params=self._build_params(arguments)
+            )
         except httpx.TimeoutException:
             return self._failure(ErrorCode.TIMEOUT, "PubMed request timed out")
         except httpx.RequestError:
@@ -126,6 +140,8 @@ class PubMedSearchTool:
             "tool": self.settings.ncbi_tool,
             "email": self.settings.ncbi_email,
         }
+        if arguments.retstart > 0:
+            params["retstart"] = str(arguments.retstart)
         if arguments.date_from is not None or arguments.date_to is not None:
             params["datetype"] = "pdat"
             if arguments.date_from is not None:
@@ -187,7 +203,7 @@ class PubMedSearchTool:
 
     async def aclose(self) -> None:
         if self._owns_client:
-            await self.client.aclose()
+            await self.fetcher.aclose()
 
 
 @dataclass(frozen=True)
@@ -197,6 +213,7 @@ class _ArticleMetadata:
     journal: str | None = None
     publication_date: date | None = None
     doi: str | None = None
+    publication_types: tuple[str, ...] = ()
 
 
 _MONTHS = {
@@ -261,10 +278,33 @@ def _local_name(tag: object) -> str:
     return str(tag).rsplit("}", 1)[-1]
 
 
+# 「Journal Article」是几乎所有记录都带的泛类型，留着会淹没有信息量的标签
+_GENERIC_PUBLICATION_TYPES = frozenset({"Journal Article"})
+
+
+def _publication_types(entry: dict[str, object]) -> tuple[str, ...]:
+    """取证据类型标签，用于在结果里区分综述、RCT、Meta 分析等。"""
+
+    raw = entry.get("pubtype")
+    if not isinstance(raw, list):
+        return ()
+    types: list[str] = []
+    for value in raw:
+        cleaned = _clean_text(value)
+        if cleaned is None or cleaned in _GENERIC_PUBLICATION_TYPES:
+            continue
+        if cleaned not in types:
+            types.append(cleaned)
+        if len(types) >= 3:
+            break
+    return tuple(types)
+
+
 class PubMedDetailsInput(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     pmids: list[str] = Field(min_length=1, max_length=50)
+    include_full_text: bool = False
 
     @field_validator("pmids")
     @classmethod
@@ -276,7 +316,11 @@ class PubMedDetailsInput(BaseModel):
 
 class PubMedDetailsTool:
     name = "get_article_details"
-    description = "Fetch PubMed article metadata and abstracts by PMID."
+    description = (
+        "Fetch PubMed article metadata and abstracts by PMID; set include_full_text to "
+        "also pull PMC full-text section excerpts when the reader asks about methods, "
+        "dosages, sample sizes or statistics."
+    )
     input_model = PubMedDetailsInput
 
     def __init__(
@@ -284,15 +328,24 @@ class PubMedDetailsTool:
         settings: Settings,
         *,
         client: httpx.AsyncClient | None = None,
+        fetcher: NcbiFetcher | None = None,
         esummary_url: str = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi",
         efetch_url: str = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi",
+        idconv_url: str = "https://www.ncbi.nlm.nih.gov/pmc/utils/idconv/v1.0/",
         timeout_seconds: float = 15.0,
     ) -> None:
         self.settings = settings
         self.esummary_url = esummary_url
         self.efetch_url = efetch_url
-        self.client = client or httpx.AsyncClient(timeout=timeout_seconds)
-        self._owns_client = client is None
+        self.idconv_url = idconv_url
+        if fetcher is not None:
+            self.fetcher = fetcher
+            self.client = None
+            self._owns_client = False
+        else:
+            self.client = client or httpx.AsyncClient(timeout=timeout_seconds)
+            self._owns_client = client is None
+            self.fetcher = NcbiFetcher(self.client)
 
     async def run(
         self,
@@ -310,7 +363,7 @@ class PubMedDetailsTool:
         params = self._build_params(arguments.pmids)
 
         try:
-            summary_response = await self.client.get(
+            summary_response = await self.fetcher.get(
                 self.esummary_url,
                 params={**params, "retmode": "json"},
             )
@@ -337,7 +390,7 @@ class PubMedDetailsTool:
 
         found_pmids = [item.pmid for item in metadata]
         try:
-            abstract_response = await self.client.get(
+            abstract_response = await self.fetcher.get(
                 self.efetch_url,
                 params={
                     **self._build_params(found_pmids),
@@ -371,10 +424,88 @@ class PubMedDetailsTool:
                 doi=item.doi,
                 abstract=abstracts.get(item.pmid),
                 source_url=f"https://pubmed.ncbi.nlm.nih.gov/{item.pmid}/",
+                publication_types=list(item.publication_types),
             )
             for item in metadata
         ]
+        if arguments.include_full_text:
+            articles = await self._attach_full_text(articles)
         return ToolResult[list[LiteratureArticle]](ok=True, data=articles, source="PubMed")
+
+    async def _attach_full_text(
+        self,
+        articles: list[LiteratureArticle],
+    ) -> list[LiteratureArticle]:
+        """给每篇文章补 PMC 全文段落；任何一步失败都保持摘要级结果。"""
+
+        pmcids = await self._resolve_pmcids([article.pmid for article in articles])
+        if not pmcids:
+            return articles
+
+        params = {
+            "db": "pmc",
+            "id": ",".join(sorted(set(pmcids.values()))),
+            "retmode": "xml",
+            "tool": self.settings.ncbi_tool,
+            "email": self.settings.ncbi_email,
+        }
+        if self.settings.ncbi_api_key is not None:
+            params["api_key"] = self.settings.ncbi_api_key.get_secret_value()
+        try:
+            response = await self.fetcher.get(self.efetch_url, params=params)
+        except (httpx.TimeoutException, httpx.RequestError):
+            return articles
+        if response.status_code >= 400:
+            return articles
+
+        sections_by_pmcid = _parse_full_text_sections(response.text)
+        if not sections_by_pmcid:
+            return articles
+        return [
+            article.model_copy(
+                update={
+                    "pmcid": pmcids.get(article.pmid),
+                    "full_text_sections": sections_by_pmcid.get(
+                        pmcids.get(article.pmid, ""), []
+                    ),
+                }
+            )
+            for article in articles
+        ]
+
+    async def _resolve_pmcids(self, pmids: list[str]) -> dict[str, str]:
+        if not pmids:
+            return {}
+        params = {
+            "ids": ",".join(pmids),
+            "format": "json",
+            "tool": self.settings.ncbi_tool,
+            "email": self.settings.ncbi_email,
+        }
+        try:
+            response = await self.fetcher.get(self.idconv_url, params=params)
+        except (httpx.TimeoutException, httpx.RequestError):
+            return {}
+        if response.status_code >= 400:
+            return {}
+        try:
+            payload = response.json()
+        except ValueError:
+            return {}
+        if not isinstance(payload, dict):
+            return {}
+        records = payload.get("records")
+        if not isinstance(records, list):
+            return {}
+        resolved: dict[str, str] = {}
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            pmid = record.get("pmid")
+            pmcid = record.get("pmcid")
+            if isinstance(pmid, str) and isinstance(pmcid, str) and pmcid.startswith("PMC"):
+                resolved[pmid] = pmcid
+        return resolved
 
     def _build_params(self, pmids: list[str]) -> dict[str, str]:
         params = {
@@ -414,6 +545,7 @@ class PubMedDetailsTool:
                     or _clean_text(entry.get("source")),
                     publication_date=_parse_publication_date(entry.get("pubdate")),
                     doi=_extract_doi(entry),
+                    publication_types=_publication_types(entry),
                 )
             )
         return metadata
@@ -482,4 +614,71 @@ class PubMedDetailsTool:
 
     async def aclose(self) -> None:
         if self._owns_client:
-            await self.client.aclose()
+            await self.fetcher.aclose()
+
+def _parse_full_text_sections(xml_text: str) -> dict[str, list[FullTextSection]]:
+    """按 PMCID 归集 PMC 正文段落，并把章节数与总字数控制在预算内。"""
+
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return {}
+
+    sections: dict[str, list[FullTextSection]] = {}
+    for article in root.iter():
+        if _local_name(article.tag) != "article":
+            continue
+        pmcid = ""
+        for element in article.iter():
+            if (
+                _local_name(element.tag) == "article-id"
+                and element.get("pub-id-type") == "pmc"
+            ):
+                pmcid = (element.text or "").strip()
+                break
+        if not pmcid:
+            continue
+        body = next(
+            (element for element in article.iter() if _local_name(element.tag) == "body"),
+            None,
+        )
+        if body is None:
+            continue
+
+        collected: list[FullTextSection] = []
+        total = 0
+        for section in body:
+            if _local_name(section.tag) != "sec":
+                continue
+            title = ""
+            paragraphs: list[str] = []
+            for element in section:
+                name = _local_name(element.tag)
+                if name == "title":
+                    title = " ".join("".join(element.itertext()).split())
+                elif name == "p":
+                    text = " ".join("".join(element.itertext()).split())
+                    if text:
+                        paragraphs.append(text)
+            if not paragraphs:
+                paragraphs = [
+                    " ".join("".join(element.itertext()).split())
+                    for element in section.iter()
+                    if _local_name(element.tag) == "p"
+                ]
+                paragraphs = [item for item in paragraphs if item]
+            text = " ".join(paragraphs)
+            if not text:
+                continue
+            remaining = _MAX_FULL_TEXT_CHARS - total
+            if remaining <= 0:
+                break
+            if len(text) > remaining:
+                text = text[:remaining]
+            collected.append(FullTextSection(title=title, text=text))
+            total += len(text)
+            if len(collected) >= _MAX_FULL_TEXT_SECTIONS:
+                break
+        if collected:
+            sections[pmcid] = collected
+    return sections
