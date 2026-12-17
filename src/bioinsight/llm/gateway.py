@@ -38,13 +38,24 @@ class LLMGateway:
         self.usage_repository = usage_repository
         self.retry_backoff_seconds = retry_backoff_seconds
         self._sleep = sleep
-        self._owns_client = client is None
-        self.client = client or AsyncOpenAI(
-            api_key=settings.llm_api_key.get_secret_value(),
-            base_url=settings.llm_base_url,
-            timeout=settings.llm_timeout_seconds,
-            max_retries=0,
+        self._configured = client is not None or bool(
+            settings.llm_base_url.strip() and settings.llm_api_key.get_secret_value().strip()
         )
+        if client is not None:
+            self._owns_client = False
+            self.client = client
+        elif self._configured:
+            self._owns_client = True
+            self.client = AsyncOpenAI(
+                api_key=settings.llm_api_key.get_secret_value(),
+                base_url=settings.llm_base_url,
+                timeout=settings.llm_timeout_seconds,
+                max_retries=0,
+            )
+        else:
+            # 首启允许没有模型配置：把错误推迟到真正调用时，而不是启动时崩掉
+            self._owns_client = False
+            self.client = None
 
     async def generate_text(
         self,
@@ -86,6 +97,11 @@ class LLMGateway:
         json_mode: bool,
         parser: Callable[[str], OutputT],
     ) -> LLMResult[OutputT]:
+        if not self._configured:
+            raise BioInsightError(
+                ErrorCode.LLM_NOT_CONFIGURED,
+                "模型服务尚未配置，请先填写模型地址、模型名称与 API Key",
+            )
         request_payload: dict[str, Any] = {
             "model": self.settings.llm_model,
             "messages": [message.model_dump() for message in messages],

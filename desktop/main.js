@@ -386,8 +386,8 @@ if (!gotLock) {
     const missing = missingSettings();
     logLine(`bootstrap missing=${missing.join(',') || 'none'} packaged=${app.isPackaged}`);
     process.on('unhandledRejection', (reason) => logLine(`unhandledRejection ${reason}`));
-    if (missing.length > 0) openSetupWindow();
-    else startApp();
+    // 配置缺失时不再拦在原生弹窗，先起后端，由工作台内的引导页收集模型与 NCBI 设置
+    startApp();
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) startApp();
     });

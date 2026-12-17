@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <title data-i18n="app.title">BioInsight 桌面工作台</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="styles.css?v=20261217r70">
+  <link rel="stylesheet" href="styles.css?v=20261217r71">
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -334,8 +334,64 @@
     </div>
   </section>
 
+  <section class="onboarding" id="onboarding" role="dialog" aria-modal="true" aria-labelledby="onboardingTitle" hidden>
+    <div class="onboarding-panel">
+      <header class="onboarding-head">
+        <span class="onboarding-mark" aria-hidden="true"><svg class="icon"><use href="#i-dna"></use></svg></span>
+        <div class="onboarding-heading">
+          <h2 id="onboardingTitle" data-i18n="onboarding.title">先配置，再开始</h2>
+          <p data-i18n="onboarding.lede">填写模型服务与检索凭证后即可提问。配置只保存在本机，随时可以在设置里修改。</p>
+        </div>
+      </header>
+
+      <div class="onboarding-grid">
+        <section class="onboarding-card">
+          <div class="onboarding-card-head">
+            <h3 data-i18n="onboarding.model.title">模型服务</h3>
+            <p data-i18n="onboarding.model.note">OpenAI 兼容接口，负责理解问题、规划步骤与生成回答。</p>
+          </div>
+          <label class="onboarding-field">
+            <span data-i18n="onboarding.model.baseUrl">接口地址</span>
+            <input id="onboardingBaseUrl" type="url" autocomplete="off" spellcheck="false" placeholder="https://api.deepseek.com">
+          </label>
+          <label class="onboarding-field">
+            <span data-i18n="onboarding.model.model">模型名称</span>
+            <input id="onboardingModel" type="text" autocomplete="off" spellcheck="false" placeholder="deepseek-chat">
+          </label>
+          <label class="onboarding-field">
+            <span data-i18n="onboarding.model.apiKey">API Key</span>
+            <input id="onboardingApiKey" type="password" autocomplete="off" spellcheck="false" placeholder="sk-…">
+          </label>
+        </section>
+
+        <section class="onboarding-card">
+          <div class="onboarding-card-head">
+            <h3 data-i18n="onboarding.ncbi.title">检索凭证</h3>
+            <p data-i18n="onboarding.ncbi.note">NCBI 要求填写可联系邮箱；API Key 可选，用于提高请求速率。</p>
+          </div>
+          <label class="onboarding-field">
+            <span data-i18n="onboarding.ncbi.email">联系邮箱</span>
+            <input id="onboardingNcbiEmail" type="email" autocomplete="off" spellcheck="false" placeholder="you@example.com">
+          </label>
+          <label class="onboarding-field">
+            <span data-i18n="onboarding.ncbi.apiKey">API Key（可选）</span>
+            <input id="onboardingNcbiKey" type="password" autocomplete="off" spellcheck="false" placeholder="提高 E-utilities 速率上限">
+          </label>
+        </section>
+      </div>
+
+      <p class="onboarding-status" id="onboardingStatus" role="status" aria-live="polite"></p>
+
+      <footer class="onboarding-actions">
+        <button class="onboarding-skip" id="onboardingSkip" type="button" data-i18n="onboarding.skip">先跳过</button>
+        <button class="onboarding-submit" id="onboardingSubmit" type="button" data-i18n="onboarding.submit">校验并进入</button>
+      </footer>
+      <p class="onboarding-footnote" data-i18n="onboarding.footnote">跳过后仍可随时在左下角设置里补填；未配置模型时提问会提示先完成配置。</p>
+    </div>
+  </section>
+
   <script src="ripple-button.js?v=20261208r6"></script>
-  <script src="i18n.js?v=20261217r67"></script>
-  <script src="app.js?v=20261217r70"></script>
+  <script src="i18n.js?v=20261217r68"></script>
+  <script src="app.js?v=20261217r71"></script>
 </body>
 </html>

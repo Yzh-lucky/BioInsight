@@ -847,6 +847,7 @@ async function init() {
   }
   setupGlassSurfaces();
   bindEvents();
+  setupOnboarding();
   renderWelcome();
   syncMessageRail();
   layoutScrollBottomButton();
@@ -860,6 +861,7 @@ async function init() {
   renderTraceEmpty();
   try {
     await requestJSON('/health');
+    await maybeShowOnboarding();
     const historyLoaded = await loadSessions({ quiet: true });
     if (!historyLoaded) throw state.historyError || new ApiError('HISTORY_LOAD_FAILED', tr('app.history.loadFailedInit'), true);
     if (state.sessions.length) {
@@ -2874,6 +2876,7 @@ async function saveSettings({ verify }) {
     showToast(tr('settings.toast.saved'));
     settingsState.dirty = false;
     hideSettingsSkip();
+    rememberOnboardingDismissed();
   } catch (error) {
     setSettingsStatus(error.message || tr('settings.status.failed'), { error: true });
     if (verify) {
@@ -2895,6 +2898,148 @@ function setSettingsStatus(message, { error = false } = {}) {
 function hideSettingsSkip() {
   const skip = settingsNode('settingsSkipVerify');
   if (skip) skip.hidden = true;
+}
+
+// 首启引导：模型未配置时铺满整个工作台，填完或跳过后才回到正常界面
+const ONBOARDING_DISMISSED_KEY = 'bioinsight.onboarding.dismissed';
+const onboardingState = { open: false, verify: true, submitting: false };
+
+function onboardingNode(id) {
+  return document.getElementById(id);
+}
+
+function onboardingDismissed() {
+  try {
+    return window.localStorage?.getItem(ONBOARDING_DISMISSED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function rememberOnboardingDismissed() {
+  try {
+    window.localStorage?.setItem(ONBOARDING_DISMISSED_KEY, '1');
+  } catch {
+    // 隐私模式下写不进去也不影响本次使用
+  }
+}
+
+function setOnboardingStatus(message, { error = false } = {}) {
+  const status = onboardingNode('onboardingStatus');
+  if (!status) return;
+  status.textContent = message || '';
+  status.classList.toggle('is-error', error);
+}
+
+function showOnboarding(view) {
+  const overlay = onboardingNode('onboarding');
+  if (!overlay || onboardingState.open) return;
+  const llm = view?.llm || {};
+  const ncbi = view?.ncbi || {};
+  onboardingState.open = true;
+  onboardingState.verify = true;
+  onboardingState.submitting = false;
+  onboardingNode('onboardingBaseUrl').value = llm.base_url || '';
+  onboardingNode('onboardingModel').value = llm.model || '';
+  onboardingNode('onboardingApiKey').value = '';
+  onboardingNode('onboardingNcbiEmail').value = ncbi.email || '';
+  onboardingNode('onboardingNcbiKey').value = '';
+  const submit = onboardingNode('onboardingSubmit');
+  if (submit) {
+    submit.textContent = tr('onboarding.submit');
+    submit.disabled = false;
+  }
+  setOnboardingStatus('');
+  overlay.hidden = false;
+  document.getElementById('appWindow')?.setAttribute('inert', '');
+  requestAnimationFrame(() => {
+    overlay.classList.add('is-open');
+    onboardingNode('onboardingBaseUrl')?.focus({ preventScroll: true });
+  });
+}
+
+function hideOnboarding() {
+  const overlay = onboardingNode('onboarding');
+  if (!overlay || !onboardingState.open) return;
+  onboardingState.open = false;
+  overlay.classList.remove('is-open');
+  document.getElementById('appWindow')?.removeAttribute('inert');
+  window.setTimeout(() => {
+    if (!onboardingState.open) overlay.hidden = true;
+  }, 180);
+}
+
+async function maybeShowOnboarding() {
+  if (onboardingDismissed()) return;
+  let view;
+  try {
+    view = await requestJSON('/settings');
+  } catch {
+    return;
+  }
+  const llm = view?.llm || {};
+  if (llm.has_api_key && llm.base_url && llm.model) {
+    rememberOnboardingDismissed();
+    return;
+  }
+  showOnboarding(view);
+}
+
+function skipOnboarding() {
+  rememberOnboardingDismissed();
+  hideOnboarding();
+  showToast(tr('onboarding.toast.skipped'));
+}
+
+async function submitOnboarding() {
+  if (onboardingState.submitting) return;
+  const baseUrl = onboardingNode('onboardingBaseUrl').value.trim();
+  const model = onboardingNode('onboardingModel').value.trim();
+  const apiKey = onboardingNode('onboardingApiKey').value.trim();
+  const email = onboardingNode('onboardingNcbiEmail').value.trim();
+  const ncbiKey = onboardingNode('onboardingNcbiKey').value.trim();
+  if (!baseUrl || !model || !apiKey || !email) {
+    setOnboardingStatus(tr('onboarding.status.missing'), { error: true });
+    return;
+  }
+  const submit = onboardingNode('onboardingSubmit');
+  onboardingState.submitting = true;
+  if (submit) submit.disabled = true;
+  setOnboardingStatus(tr('onboarding.status.validating'));
+  try {
+    await requestJSON('/settings', {
+      method: 'PUT',
+      body: JSON.stringify({
+        llm: { base_url: baseUrl, model, api_key: apiKey },
+        ncbi: { email, api_key: ncbiKey || null },
+        verify: onboardingState.verify,
+      }),
+    });
+    rememberOnboardingDismissed();
+    setOnboardingStatus(tr('onboarding.status.saved'));
+    showToast(tr('onboarding.toast.saved'));
+    window.setTimeout(hideOnboarding, 320);
+  } catch (error) {
+    // 连通性校验失败时允许用户自行承担风险继续保存
+    if (onboardingState.verify) {
+      onboardingState.verify = false;
+      if (submit) submit.textContent = tr('onboarding.submitAnyway');
+    }
+    setOnboardingStatus(error.message || tr('settings.status.failed'), { error: true });
+  } finally {
+    onboardingState.submitting = false;
+    if (submit) submit.disabled = false;
+  }
+}
+
+function setupOnboarding() {
+  onboardingNode('onboardingSkip')?.addEventListener('click', skipOnboarding);
+  onboardingNode('onboardingSubmit')?.addEventListener('click', submitOnboarding);
+  document.querySelectorAll('.onboarding input').forEach((input) => {
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') submitOnboarding();
+    });
+  });
 }
 
 if (document.readyState === 'loading') {

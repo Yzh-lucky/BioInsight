@@ -29,6 +29,7 @@ _TRAILING_PUNCTUATION = ".;:,，。；：、）"
 # 失败原因要能指导下一步动作，因此按错误码给固定文案，而不是原样抛出上游措辞
 _ERROR_HINTS: dict[ErrorCode, str] = {
     ErrorCode.LLM_INSUFFICIENT_BALANCE: "模型账户余额不足，请充值或更换 API Key 后重试",
+    ErrorCode.LLM_NOT_CONFIGURED: "尚未配置模型服务，请打开设置填写模型地址、模型名称与 API Key",
     ErrorCode.RATE_LIMITED: "上游接口限流，稍后再试",
     ErrorCode.TIMEOUT: "上游请求超时，稍后再试",
     ErrorCode.UPSTREAM_UNAVAILABLE: "上游服务暂时不可用，稍后再试",

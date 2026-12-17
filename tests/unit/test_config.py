@@ -2,7 +2,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pytest
-from pydantic import ValidationError
 
 from bioinsight.config import Settings
 
@@ -32,13 +31,14 @@ def clear_settings_environment(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
-def test_required_settings_are_enforced() -> None:
-    with pytest.raises(ValidationError) as exc_info:
-        Settings(_env_file=None)
+def test_empty_settings_are_allowed_for_first_run() -> None:
+    # 桌面端首启允许没有模型配置：先起服务，再由引导页收集设置
+    settings = Settings(_env_file=None)
 
-    message = str(exc_info.value)
-    for field_name in ("llm_base_url", "llm_model", "llm_api_key", "ncbi_email"):
-        assert field_name in message
+    assert settings.llm_base_url == ""
+    assert settings.llm_model == ""
+    assert settings.llm_api_key.get_secret_value() == ""
+    assert settings.ncbi_email == ""
 
 
 def test_settings_defaults_are_applied() -> None:
