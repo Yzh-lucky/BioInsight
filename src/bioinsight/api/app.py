@@ -327,6 +327,7 @@ def _status_for_error(code: ErrorCode) -> int:
         ErrorCode.AMBIGUOUS_ENTITY: 409,
         ErrorCode.PERMISSION_DENIED: 403,
         ErrorCode.LLM_INSUFFICIENT_BALANCE: 402,
+        ErrorCode.LLM_NOT_CONFIGURED: 400,
         ErrorCode.TIMEOUT: 504,
         ErrorCode.RATE_LIMITED: 429,
         ErrorCode.UPSTREAM_UNAVAILABLE: 503,

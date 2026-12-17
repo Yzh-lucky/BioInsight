@@ -54,14 +54,15 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
 
     llm_provider: str = "deepseek"
-    llm_base_url: str = Field(min_length=1)
-    llm_model: str = Field(min_length=1)
-    llm_api_key: SecretStr = Field(min_length=1)
+    # 允许留空启动：桌面端首启会先进入引导页，填完才真正具备可用模型
+    llm_base_url: str = ""
+    llm_model: str = ""
+    llm_api_key: SecretStr = SecretStr("")
     llm_timeout_seconds: float = Field(default=60.0, gt=0)
     llm_max_retries: int = Field(default=2, ge=0, le=10)
 
     ncbi_api_key: SecretStr | None = None
-    ncbi_email: str = Field(min_length=1)
+    ncbi_email: str = ""
     ncbi_tool: str = Field(default="bioinsight", min_length=1)
 
     database_url: str = Field(default="sqlite:///./data/bioinsight.db", min_length=1)

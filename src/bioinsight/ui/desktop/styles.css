@@ -3909,4 +3909,216 @@ body.is-desktop .window-controls {
   -webkit-app-region: no-drag;
 }
 
+/* 首启引导：铺满窗口的独立层，位于标题栏之上、toast 之下 */
+.onboarding {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: grid;
+  place-items: center;
+  padding: clamp(18px, 4vh, 48px);
+  background:
+    radial-gradient(120% 90% at 16% 0%, rgba(55, 174, 146, 0.1), transparent 56%),
+    radial-gradient(90% 70% at 92% 100%, rgba(134, 174, 203, 0.08), transparent 62%),
+    rgba(6, 9, 10, 0.94);
+  opacity: 0;
+  transition: opacity 180ms ease-out;
+}
+
+.onboarding[hidden] {
+  display: none;
+}
+
+.onboarding.is-open {
+  opacity: 1;
+}
+
+.onboarding-panel {
+  display: grid;
+  gap: 20px;
+  width: min(920px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  padding: 28px 30px 22px;
+  border: 1px solid var(--border-strong);
+  border-radius: 22px;
+  background: linear-gradient(180deg, rgba(28, 35, 38, 0.96), rgba(16, 21, 23, 0.98));
+  box-shadow: 0 30px 72px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.onboarding-head {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+}
+
+.onboarding-mark {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 42px;
+  height: 42px;
+  border: 1px solid var(--primary-border);
+  border-radius: 13px;
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.onboarding-mark .icon {
+  width: 21px;
+  height: 21px;
+}
+
+.onboarding-heading h2 {
+  margin: 0 0 6px;
+  font-size: 19px;
+  font-weight: 600;
+  color: var(--text-emphasis);
+}
+
+.onboarding-heading p {
+  margin: 0;
+  max-width: 62ch;
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--text-muted);
+}
+
+.onboarding-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.onboarding-card {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.onboarding-card-head h3 {
+  margin: 0 0 4px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-body);
+}
+
+.onboarding-card-head p {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: var(--text-muted);
+}
+
+.onboarding-field {
+  display: grid;
+  gap: 6px;
+}
+
+.onboarding-field span {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.onboarding-field input {
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.28);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12.5px;
+  transition: border-color 160ms ease-out, background 160ms ease-out;
+}
+
+.onboarding-field input::placeholder {
+  color: var(--text-muted);
+}
+
+.onboarding-field input:focus {
+  outline: none;
+  border-color: var(--primary-border-strong);
+  background: rgba(0, 0, 0, 0.36);
+}
+
+.onboarding-status {
+  min-height: 18px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.onboarding-status.is-error {
+  color: var(--danger);
+}
+
+.onboarding-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.onboarding-skip,
+.onboarding-submit {
+  height: 36px;
+  padding: 0 18px;
+  border-radius: 999px;
+  font-family: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: color 160ms ease-out, border-color 160ms ease-out, background 160ms ease-out, transform 120ms ease-out;
+}
+
+.onboarding-skip {
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.onboarding-skip:hover {
+  color: var(--text);
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.onboarding-submit {
+  border: 1px solid var(--primary-border-strong);
+  background: var(--primary);
+  color: var(--primary-ink);
+  font-weight: 600;
+}
+
+.onboarding-submit:hover {
+  background: var(--primary-hover);
+}
+
+.onboarding-submit:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.onboarding-skip:active,
+.onboarding-submit:active {
+  transform: scale(0.985);
+}
+
+.onboarding-footnote {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-muted);
+}
+
+@media (max-width: 760px) {
+  .onboarding-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+
 

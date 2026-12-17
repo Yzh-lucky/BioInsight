@@ -282,3 +282,26 @@ async def test_insufficient_balance_is_reported_without_retry(
     assert "余额不足" in exc_info.value.message
     assert exc_info.value.retryable is False
     assert client.chat.completions.create.await_count == 1
+
+@pytest.mark.asyncio
+async def test_generate_without_model_configuration_fails_fast(
+    usage_repository: UsageRepository,
+) -> None:
+    unconfigured = Settings(
+        _env_file=None,
+        llm_base_url="",
+        llm_model="",
+        llm_api_key="",
+        ncbi_email="",
+    )
+    gateway = LLMGateway(unconfigured, usage_repository=usage_repository)
+
+    with pytest.raises(BioInsightError) as exc_info:
+        await gateway.generate_text(
+            task_id="task-1",
+            messages=[LLMMessage(role="user", content="Hello")],
+        )
+
+    assert exc_info.value.code is ErrorCode.LLM_NOT_CONFIGURED
+    assert exc_info.value.retryable is False
+    await gateway.aclose()
