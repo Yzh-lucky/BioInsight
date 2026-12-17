@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+﻿from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -13,6 +13,22 @@ from bioinsight.domain.models import EvidenceRecord, LiteratureArticle, Sequence
 from bioinsight.llm.schemas import LLMMessage, LLMResult, TokenUsage
 
 RETRIEVED_AT = datetime(2026, 11, 30, 8, 30, tzinfo=UTC)
+FIXED_NOW = datetime(2026, 12, 1, tzinfo=UTC)
+
+
+def build_composer(
+    gateway: Any,
+    *,
+    now: datetime = FIXED_NOW,
+    **kwargs: Any,
+) -> AnswerComposer:
+    """固定时钟，避免证据时效判定随真实时间漂移。"""
+
+    return AnswerComposer(
+        gateway,
+        clock=lambda: now,
+        **kwargs,
+    )
 
 
 class FakeGateway:
@@ -79,7 +95,7 @@ async def test_compose_literature_summary_with_real_citations() -> None:
         "TP53 通过细胞周期阻滞和凋亡抑制肿瘤生长。[E1]",
         ["E1"],
     )
-    composer = AnswerComposer(gateway)  # type: ignore[arg-type]
+    composer = build_composer(gateway)
 
     answer = await composer.compose(
         task_id="task-1",
@@ -100,7 +116,7 @@ async def test_compose_literature_summary_with_real_citations() -> None:
 @pytest.mark.asyncio
 async def test_compose_abstract_translation_uses_saved_abstract_only() -> None:
     gateway = FakeGateway("TP53 激活细胞周期阻滞和凋亡。[E1]", ["E1"])
-    composer = AnswerComposer(gateway)  # type: ignore[arg-type]
+    composer = build_composer(gateway)
 
     answer = await composer.compose(
         task_id="task-translate",
@@ -132,7 +148,7 @@ async def test_compose_sequence_explanation_with_artifact_metadata(tmp_path: Pat
         "这是 TP53 的规范 cDNA 转录本，共 2512 bp。[A1]",
         ["A1"],
     )
-    composer = AnswerComposer(gateway)  # type: ignore[arg-type]
+    composer = build_composer(gateway)
 
     answer = await composer.compose(
         task_id="task-sequence",
@@ -151,7 +167,7 @@ async def test_compose_sequence_explanation_with_artifact_metadata(tmp_path: Pat
 
 @pytest.mark.asyncio
 async def test_compose_without_evidence_or_artifacts_is_explicit() -> None:
-    composer = AnswerComposer(FailingGateway())  # type: ignore[arg-type]
+    composer = build_composer(FailingGateway())
 
     answer = await composer.compose(
         task_id="task-empty",
@@ -168,7 +184,7 @@ async def test_compose_without_evidence_or_artifacts_is_explicit() -> None:
 @pytest.mark.asyncio
 async def test_missing_abstract_is_reported_in_partial_answer() -> None:
     gateway = FakeGateway("该文献未提供摘要。[E1]", ["E1"])
-    composer = AnswerComposer(gateway)  # type: ignore[arg-type]
+    composer = build_composer(gateway)
 
     answer = await composer.compose(
         task_id="task-no-abstract",
@@ -184,7 +200,7 @@ async def test_missing_abstract_is_reported_in_partial_answer() -> None:
 
 @pytest.mark.asyncio
 async def test_tool_failure_is_not_wrapped_as_success() -> None:
-    composer = AnswerComposer(FailingGateway())  # type: ignore[arg-type]
+    composer = build_composer(FailingGateway())
 
     answer = await composer.compose(
         task_id="task-failed",
@@ -208,7 +224,7 @@ async def test_tool_failure_is_not_wrapped_as_success() -> None:
 @pytest.mark.asyncio
 async def test_model_cannot_invent_pmid() -> None:
     gateway = FakeGateway("依据 PMID 99999999 可以得出结论。[E1]", ["E1"])
-    composer = AnswerComposer(gateway)  # type: ignore[arg-type]
+    composer = build_composer(gateway)
 
     with pytest.raises(BioInsightError) as exc_info:
         await composer.compose(
@@ -219,3 +235,93 @@ async def test_model_cannot_invent_pmid() -> None:
         )
 
     assert exc_info.value.code is ErrorCode.INVALID_MODEL_OUTPUT
+
+
+@pytest.mark.asyncio
+async def test_full_width_punctuation_around_doi_is_not_flagged() -> None:
+    """中文标点紧贴 DOI 时不能被当成编造标识符。"""
+
+    gateway = FakeGateway(
+        "该文献发表于 Cancer Research（DOI 10.1000/tp53.2026）。[E1]",
+        ["E1"],
+    )
+    composer = build_composer(gateway)
+
+    answer = await composer.compose(
+        task_id="task-cjk-punctuation",
+        user_request="PMID为12345678的文献是什么",
+        evidence=[article_record()],
+        artifacts=[],
+    )
+
+    assert answer.status == "complete"
+    assert "10.1000/tp53.2026" in answer.text
+
+
+@pytest.mark.asyncio
+async def test_full_width_colon_pmid_is_recognised() -> None:
+    gateway = FakeGateway("PMID：12345678 报道了 TP53 的抑癌作用。[E1]", ["E1"])
+    composer = build_composer(gateway)
+
+    answer = await composer.compose(
+        task_id="task-cjk-pmid",
+        user_request="这篇文献讲什么",
+        evidence=[article_record()],
+        artifacts=[],
+    )
+
+    assert answer.status == "complete"
+
+
+@pytest.mark.asyncio
+async def test_invented_doi_is_named_in_the_error_message() -> None:
+    gateway = FakeGateway("参考 DOI 10.9999/fake.2026。[E1]", ["E1"])
+    composer = build_composer(gateway)
+
+    with pytest.raises(BioInsightError) as exc_info:
+        await composer.compose(
+            task_id="task-fake-doi",
+            user_request="这篇文献讲什么",
+            evidence=[article_record()],
+            artifacts=[],
+        )
+
+    assert exc_info.value.code is ErrorCode.INVALID_MODEL_OUTPUT
+    assert "10.9999/fake.2026" in exc_info.value.message
+
+
+@pytest.mark.asyncio
+async def test_stale_evidence_is_flagged_as_a_limitation() -> None:
+    gateway = FakeGateway("TP53 抑制肿瘤生长。[E1]", ["E1"])
+    composer = build_composer(
+        gateway,
+        now=datetime(2027, 2, 15, tzinfo=UTC),
+        evidence_max_age_days=30,
+    )
+
+    answer = await composer.compose(
+        task_id="task-stale",
+        user_request="继续用上次的文献回答。",
+        evidence=[article_record()],
+        artifacts=[],
+    )
+
+    assert answer.status == "partial"
+    assert any("检索结果已超过 30 天" in note for note in answer.notes)
+    assert "限制说明" in answer.text
+
+
+@pytest.mark.asyncio
+async def test_fresh_evidence_has_no_staleness_note() -> None:
+    gateway = FakeGateway("TP53 抑制肿瘤生长。[E1]", ["E1"])
+    composer = build_composer(gateway, evidence_max_age_days=30)
+
+    answer = await composer.compose(
+        task_id="task-fresh",
+        user_request="总结文献。",
+        evidence=[article_record()],
+        artifacts=[],
+    )
+
+    assert answer.status == "complete"
+    assert answer.notes == []

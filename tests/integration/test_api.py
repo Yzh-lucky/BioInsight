@@ -330,6 +330,16 @@ def test_desktop_ui_is_served(api_client: TestClient) -> None:
     assert "confirmDeleteSession" in script.text
 
 
+def test_use_cases_page_is_served(api_client: TestClient) -> None:
+    page = api_client.get("/app/use-cases.html")
+    assert page.status_code == 200
+    assert "使用案例" in page.text
+    assert "返回工作台" in page.text
+
+    index = api_client.get("/app/")
+    assert 'href="use-cases.html"' in index.text
+
+
 def test_health_endpoint(api_client: TestClient) -> None:
     response = api_client.get("/health")
 
@@ -688,3 +698,107 @@ def test_delete_unknown_session_returns_not_found(api_client: TestClient) -> Non
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "NOT_FOUND"
     assert "not-a-session" in response.json()["error"]["message"]
+
+
+def wait_for_task_events(api_client: TestClient, task_id: str) -> str:
+    """Read the task event stream to completion and return the raw SSE body."""
+
+    response = api_client.get(f"/tasks/{task_id}/events")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    return response.text
+
+
+def test_turn_endpoint_runs_in_background_and_streams_events(
+    api_client: TestClient,
+) -> None:
+    session_id = create_session(api_client)
+
+    accepted = api_client.post(
+        f"/sessions/{session_id}/turns",
+        json={"message": "查询 TP53", "client_message_id": "turn-1"},
+    )
+
+    assert accepted.status_code == 202
+    payload = accepted.json()
+    assert payload["session_id"] == session_id
+    assert payload["status"] == "queued"
+    task_id = payload["task_id"]
+
+    body = wait_for_task_events(api_client, task_id)
+
+    assert "event: status" in body
+    assert '"status": "queued"' in body
+    assert '"status": "running"' in body
+    assert "event: step_started" in body
+    assert "event: answer" in body
+    assert "event: done" in body
+    assert "id: 1" in body
+
+    detail = api_client.get(f"/sessions/{session_id}").json()
+    assert [message["role"] for message in detail["messages"]] == ["user", "assistant"]
+    assert detail["tasks"][-1]["task_id"] == task_id
+    assert detail["tasks"][-1]["status"] == "completed"
+
+    resumed = api_client.get(
+        f"/tasks/{task_id}/events",
+        headers={"Last-Event-ID": "3"},
+    ).text
+    assert "event: step_started" not in resumed
+    assert "event: done" in resumed
+
+
+def test_duplicate_turn_returns_stored_answer(api_client: TestClient) -> None:
+    session_id = create_session(api_client)
+    request = {"message": "查询 TP53", "client_message_id": "turn-dup"}
+
+    first = api_client.post(f"/sessions/{session_id}/turns", json=request)
+    assert first.status_code == 202
+    task_id = first.json()["task_id"]
+    wait_for_task_events(api_client, task_id)
+
+    second = api_client.post(f"/sessions/{session_id}/turns", json=request)
+
+    assert second.status_code == 200
+    assert second.json()["task_id"] == task_id
+    assert "PMID 12345678" in second.json()["answer"]
+    assert api_client.app.state.services.answer_composer.calls == 1
+
+    detail = api_client.get(f"/sessions/{session_id}").json()
+    assert [message["role"] for message in detail["messages"]] == ["user", "assistant"]
+
+
+def test_cancel_finished_turn_is_idempotent(api_client: TestClient) -> None:
+    session_id = create_session(api_client)
+    accepted = api_client.post(
+        f"/sessions/{session_id}/turns",
+        json={"message": "查询 TP53"},
+    )
+    task_id = accepted.json()["task_id"]
+    wait_for_task_events(api_client, task_id)
+
+    cancelled = api_client.post(f"/tasks/{task_id}/cancel")
+
+    assert cancelled.status_code == 200
+    assert cancelled.json() == {"task_id": task_id, "status": "completed"}
+
+
+def test_unknown_task_events_and_cancel_return_not_found(api_client: TestClient) -> None:
+    events = api_client.get("/tasks/missing-task/events")
+    cancelled = api_client.post("/tasks/missing-task/cancel")
+
+    assert events.status_code == 404
+    assert events.json()["error"]["code"] == "NOT_FOUND"
+    assert cancelled.status_code == 404
+    assert cancelled.json()["error"]["code"] == "NOT_FOUND"
+
+
+def test_turn_submission_requires_existing_session(api_client: TestClient) -> None:
+    response = api_client.post(
+        "/sessions/missing-session/turns",
+        json={"message": "查询 TP53"},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "NOT_FOUND"
+

@@ -3,6 +3,7 @@ from enum import StrEnum
 
 class TaskStatus(StrEnum):
     CREATED = "created"
+    QUEUED = "queued"
     RUNNING = "running"
     WAITING_FOR_CLARIFICATION = "waiting_for_clarification"
     COMPLETED = "completed"

@@ -7,9 +7,10 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
+from bioinsight.agent.task_manager import TaskJob, TaskManager
 from bioinsight.api.schemas import (
     APIErrorDetail,
     HealthResponse,
@@ -25,6 +26,8 @@ from bioinsight.api.schemas import (
     SessionSummary,
     TaskTraceResponse,
     ToolCallTrace,
+    TurnAccepted,
+    TurnCancelResponse,
 )
 from bioinsight.core.errors import BioInsightError, ErrorCode
 from bioinsight.domain.enums import TaskStatus
@@ -376,6 +379,145 @@ async def create_message(
             response=response.model_dump(mode="json"),
         )
     return response
+
+
+@router.post("/sessions/{session_id}/turns", status_code=202, tags=["sessions"])
+async def create_turn(
+    session_id: str,
+    body: MessageRequest,
+    request: Request,
+) -> JSONResponse:
+    """Submit a turn and return at once; the answer arrives on the task event stream.
+
+    重复提交同一个 ``client_message_id`` 时直接返回上一轮已生成的结果（200），
+    调用方可以据此跳过流式订阅。
+    """
+
+    services = _services(request)
+    _require_session(services, session_id)
+    manager = _task_manager(services)
+    if body.client_message_id is not None:
+        stored = services.session_repository.get_turn_response(
+            session_id, body.client_message_id
+        )
+        if stored is not None:
+            return JSONResponse(content=stored, status_code=200)
+
+    handle = await manager.submit(
+        TaskJob(
+            session_id=session_id,
+            task_id=uuid4().hex,
+            message=body.message,
+            client_message_id=body.client_message_id,
+        )
+    )
+    accepted = TurnAccepted(
+        session_id=session_id,
+        task_id=handle.task_id,
+        status=handle.status,
+        client_message_id=body.client_message_id,
+    )
+    return JSONResponse(content=accepted.model_dump(mode="json"), status_code=202)
+
+
+@router.post("/tasks/{task_id}/cancel", response_model=TurnCancelResponse, tags=["tasks"])
+async def cancel_task(task_id: str, request: Request) -> TurnCancelResponse:
+    services = _services(request)
+    status = await _task_manager(services).cancel(task_id)
+    if status is None:
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "code": ErrorCode.NOT_FOUND.value,
+                "message": f"task not found: {task_id}",
+            },
+        )
+    return TurnCancelResponse(task_id=task_id, status=status)
+
+
+@router.get("/tasks/{task_id}/events", tags=["tasks"])
+async def stream_task_events(
+    task_id: str,
+    request: Request,
+    last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
+    after: int | None = Query(default=None, ge=0),
+) -> StreamingResponse:
+    """SSE 流：先回放已发生的事件，再实时推送；支持 Last-Event-ID 断点续传。"""
+
+    services = _services(request)
+    manager = _task_manager(services)
+    if manager.get(task_id) is None and services.task_repository.get(task_id) is None:
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "code": ErrorCode.NOT_FOUND.value,
+                "message": f"task not found: {task_id}",
+            },
+        )
+    start = after if after is not None else _parse_event_id(last_event_id)
+
+    async def event_generator() -> AsyncIterator[str]:
+        async for item in manager.stream(task_id, after_id=start):
+            if item is None:
+                yield ": ping\n\n"
+                continue
+            event_id, event = item
+            yield (
+                f"id: {event_id}\n"
+                f"event: {event['type']}\n"
+                f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+            )
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+def _parse_event_id(value: str | None) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _task_manager(services: "AppServices") -> TaskManager:
+    manager = services.task_manager
+    if manager is None:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": ErrorCode.INTERNAL_ERROR.value,
+                "message": "task manager is not available",
+            },
+        )
+    return manager
+
+
+async def run_turn_task(
+    services: "AppServices",
+    job: TaskJob,
+    emit: Callable[[dict[str, Any]], Awaitable[None]],
+) -> dict[str, Any]:
+    """Execute one queued turn on behalf of the task manager."""
+
+    response = await _run_turn_and_compose(
+        services,
+        session_id=job.session_id,
+        task_id=job.task_id,
+        message=job.message,
+        on_event=emit,
+    )
+    payload = response.model_dump(mode="json")
+    if job.client_message_id is not None:
+        services.session_repository.save_turn_response(
+            session_id=job.session_id,
+            client_message_id=job.client_message_id,
+            task_id=job.task_id,
+            response=payload,
+        )
+    return payload
 
 
 @router.post("/sessions/{session_id}/messages/stream", tags=["sessions"])

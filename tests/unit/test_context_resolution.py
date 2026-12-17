@@ -3,12 +3,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, update
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from bioinsight.agent.context import ContextResolver
 from bioinsight.agent.intent import IntentEntities, ParsedIntent
+from bioinsight.domain.enums import TaskStatus
 from bioinsight.domain.models import (
     EvidenceRecord,
     LiteratureArticle,
@@ -16,6 +17,7 @@ from bioinsight.domain.models import (
     TaskState,
 )
 from bioinsight.storage.db import init_db
+from bioinsight.storage.models import TaskRecord
 from bioinsight.storage.repositories import SessionRepository, TaskRepository
 
 
@@ -44,6 +46,8 @@ def save_state(
     species: str = "human",
     artifacts: list[SequenceArtifact] | None = None,
     evidence: list[EvidenceRecord] | None = None,
+    status: TaskStatus = TaskStatus.CREATED,
+    pending_slot: str | None = None,
 ) -> TaskState:
     state = TaskState(
         session_id="session-1",
@@ -55,9 +59,20 @@ def save_state(
         species=species,
         artifacts=artifacts or [],
         evidence=evidence or [],
+        status=status,
+        pending_slot=pending_slot,  # type: ignore[arg-type]
     )
     TaskRepository(db_session).save(state)
     return state
+
+
+def stamp_task(db_session: Session, task_id: str, updated_at: datetime) -> None:
+    """固定任务时间戳，让「最近一任务」的排序在测试里可预期。"""
+
+    db_session.execute(
+        update(TaskRecord).where(TaskRecord.task_id == task_id).values(updated_at=updated_at)
+    )
+    db_session.commit()
 
 
 def article_record(article: LiteratureArticle) -> EvidenceRecord:
@@ -196,3 +211,341 @@ def test_species_switch_merges_as_sequence_retrieval(db_session: Session) -> Non
     assert merged.user_intent == "sequence_retrieval"
     assert merged.entities.gene_symbol == "TP53"
     assert merged.entities.species == "mouse"
+
+
+def test_explicit_pmid_beats_inherited_selection(db_session: Session) -> None:
+    """句子里写明的 PMID 不能被上一轮 selected_pmid 的兜底覆盖。"""
+
+    save_state(
+        db_session,
+        task_id="turn-done",
+        pmids=["41126324", "41272918"],
+        selected_pmid="41126324",
+    )
+
+    resolution = resolver(db_session).resolve(
+        session_id="session-1",
+        task_id="turn-next",
+        user_message="PMID 41272918的文献摘要是什么",
+    )
+
+    assert resolution.selected_pmid == "41272918"
+    assert "pmid=41272918" in resolution.rewritten_message
+
+    intent = ParsedIntent(
+        user_intent="literature_search",
+        entities=IntentEntities(literature_query="文献摘要"),
+        assumptions=[],
+        clarification_needed=None,
+    )
+    merged = ContextResolver.merge_intent(intent, resolution)
+
+    assert merged.entities.pmid == "41272918"
+
+
+def test_translation_of_unfetched_pmid_falls_through_to_fetch(db_session: Session) -> None:
+    """「翻译PMID为X的摘要」且该文献没取过时，应去取详情而不是反问用户。"""
+
+    save_state(db_session, task_id="turn-done", pmids=["41126324"], selected_pmid="41126324")
+
+    resolution = resolver(db_session).resolve(
+        session_id="session-1",
+        task_id="turn-next",
+        user_message="把PMID为42196600的文献的摘要翻译成中文。",
+    )
+
+    assert resolution.mode == "normal"
+    assert resolution.selected_pmid == "42196600"
+    assert resolution.clarification_needed is None
+
+
+def test_translation_of_bare_pmid_falls_through_to_fetch(db_session: Session) -> None:
+    """没有 PMID 前缀但只要提到文献，也应按显式 PMID 处理。"""
+
+    save_state(db_session, task_id="turn-done", pmids=["41126324"], selected_pmid="41126324")
+
+    resolution = resolver(db_session).resolve(
+        session_id="session-1",
+        task_id="turn-next",
+        user_message="42196600 这篇文献的摘要翻译成中文。",
+    )
+
+    assert resolution.mode == "normal"
+    assert resolution.selected_pmid == "42196600"
+
+
+def test_gene_slot_prefers_gene_symbol_shape(db_session: Session) -> None:
+    """「TP53，人类」这类回答要能取出 TP53，而不是被修饰词带走。"""
+
+    save_state(db_session, task_id="turn-clarify", pending_slot="gene_symbol")
+
+    resolution = resolver(db_session).resolve(
+        session_id="session-1",
+        task_id="turn-next",
+        user_message="TP53，人类",
+    )
+
+    assert resolution.gene_symbol == "TP53"
+
+
+def test_pmid_slot_accepts_prefixed_answer(db_session: Session) -> None:
+    save_state(db_session, task_id="turn-clarify", pending_slot="pmid")
+
+    resolution = resolver(db_session).resolve(
+        session_id="session-1",
+        task_id="turn-next",
+        user_message="PMID为42196600",
+    )
+
+    assert resolution.selected_pmid == "42196600"
+
+
+def test_two_digit_chinese_ordinal_resolves(db_session: Session) -> None:
+    """第十一篇等价于第 11 篇。"""
+
+    pmids = [str(42000000 + index) for index in range(12)]
+    save_state(db_session, task_id="turn-done", pmids=pmids)
+
+    resolution = resolver(db_session).resolve(
+        session_id="session-1",
+        task_id="turn-next",
+        user_message="第十一篇的摘要翻译成中文",
+    )
+
+    assert resolution.selected_pmid == pmids[10]
+
+
+def test_last_article_reference_resolves(db_session: Session) -> None:
+    pmids = ["41126324", "41272918", "42196600"]
+    save_state(db_session, task_id="turn-done", pmids=pmids)
+
+    resolution = resolver(db_session).resolve(
+        session_id="session-1",
+        task_id="turn-next",
+        user_message="最后一篇的摘要是什么",
+    )
+
+    assert resolution.selected_pmid == "42196600"
+
+
+def test_empty_clarification_task_does_not_erase_session_context(db_session: Session) -> None:
+    """历史脏数据：空状态的澄清任务不能把整段会话记忆冲掉。"""
+
+    article = LiteratureArticle(
+        pmid="42805448",
+        title="TP53 review",
+        abstract="TP53 guards the genome.",
+    )
+    save_state(
+        db_session,
+        task_id="turn-done",
+        pmids=["42805448"],
+        evidence=[article_record(article)],
+    )
+    stamp_task(db_session, "turn-done", datetime(2026, 12, 17, 4, 49, tzinfo=UTC))
+    save_state(
+        db_session,
+        task_id="turn-empty-clarification",
+        status=TaskStatus.WAITING_FOR_CLARIFICATION,
+    )
+    stamp_task(db_session, "turn-empty-clarification", datetime(2026, 12, 17, 4, 50, tzinfo=UTC))
+
+    resolution = resolver(db_session).resolve(
+        session_id="session-1",
+        task_id="turn-next",
+        user_message="把第一篇文献的摘要翻译成中文。",
+    )
+
+    assert resolution.mode == "reuse_evidence"
+    assert resolution.previous_state is not None
+    assert resolution.previous_state.task_id == "turn-done"
+    assert resolution.selected_article is not None
+    assert resolution.selected_article.pmid == "42805448"
+
+
+def test_pending_slot_survives_backfilled_anchor(db_session: Session) -> None:
+    """回溯拿到旧任务的记忆时，槽位仍要来自最新那条澄清任务。"""
+
+    save_state(db_session, task_id="turn-done", pmids=["42805448"], active_gene="TP53")
+    stamp_task(db_session, "turn-done", datetime(2026, 12, 17, 4, 49, tzinfo=UTC))
+    save_state(
+        db_session,
+        task_id="turn-empty-clarification",
+        status=TaskStatus.WAITING_FOR_CLARIFICATION,
+        pending_slot="gene_symbol",
+    )
+    stamp_task(db_session, "turn-empty-clarification", datetime(2026, 12, 17, 4, 50, tzinfo=UTC))
+
+    resolution = resolver(db_session).resolve(
+        session_id="session-1",
+        task_id="turn-next",
+        user_message="TP53",
+    )
+
+    assert resolution.gene_symbol == "TP53"
+    assert resolution.previous_state is not None
+    assert resolution.previous_state.task_id == "turn-done"
+
+
+def test_clarification_without_any_memory_still_keeps_its_slot(db_session: Session) -> None:
+    """全新会话首轮就澄清时，没有记忆可回溯，但槽位必须还能用。"""
+
+    save_state(
+        db_session,
+        task_id="first-clarification",
+        status=TaskStatus.WAITING_FOR_CLARIFICATION,
+        pending_slot="gene_symbol",
+    )
+
+    resolution = resolver(db_session).resolve(
+        session_id="session-1",
+        task_id="turn-next",
+        user_message="TP53",
+    )
+
+    assert resolution.gene_symbol == "TP53"
+    assert resolution.previous_state is not None
+    assert resolution.previous_state.task_id == "first-clarification"
+
+
+def test_running_tasks_are_never_used_as_the_follow_up_anchor(db_session: Session) -> None:
+    """TaskManager 会先写一条空状态并标为 running，它不能成为追问的「上一轮」。"""
+
+    save_state(db_session, task_id="turn-done", pmids=["42805448"], active_gene="TP53")
+    stamp_task(db_session, "turn-done", datetime(2026, 12, 17, 3, 50, tzinfo=UTC))
+    save_state(db_session, task_id="turn-stuck", status=TaskStatus.RUNNING)
+    stamp_task(db_session, "turn-stuck", datetime(2026, 12, 17, 4, 40, tzinfo=UTC))
+    save_state(db_session, task_id="turn-self", status=TaskStatus.RUNNING)
+    stamp_task(db_session, "turn-self", datetime(2026, 12, 17, 4, 49, tzinfo=UTC))
+
+    resolution = resolver(db_session).resolve(
+        session_id="session-1",
+        task_id="turn-self",
+        user_message="把第一篇文献的摘要翻译成中文。",
+    )
+
+    assert resolution.previous_state is not None
+    assert resolution.previous_state.task_id == "turn-done"
+    assert resolution.selected_pmid == "42805448"
+
+
+def test_failed_turn_is_skipped_for_follow_up_context(db_session: Session) -> None:
+    save_state(db_session, task_id="task-good", pmids=["42805448"], active_gene="TP53")
+    stamp_task(db_session, "task-good", datetime(2026, 12, 10, tzinfo=UTC))
+    save_state(
+        db_session,
+        task_id="task-failed",
+        status=TaskStatus.FAILED,
+        active_gene="BRCA1",
+    )
+    stamp_task(db_session, "task-failed", datetime(2026, 12, 11, tzinfo=UTC))
+
+    resolution = resolver(db_session).resolve(
+        session_id="session-1",
+        task_id="task-next",
+        user_message="刚才那篇的结论再讲一遍。",
+    )
+
+    assert resolution.previous_state is not None
+    assert resolution.previous_state.task_id == "task-good"
+    assert resolution.selected_pmid == "42805448"
+
+
+def test_retry_message_can_reuse_failed_turn(db_session: Session) -> None:
+    save_state(db_session, task_id="task-good", active_gene="TP53")
+    stamp_task(db_session, "task-good", datetime(2026, 12, 10, tzinfo=UTC))
+    save_state(
+        db_session,
+        task_id="task-failed",
+        status=TaskStatus.FAILED,
+        active_gene="BRCA1",
+    )
+    stamp_task(db_session, "task-failed", datetime(2026, 12, 11, tzinfo=UTC))
+
+    resolution = resolver(db_session).resolve(
+        session_id="session-1",
+        task_id="task-next",
+        user_message="刚才失败了，再试一次。",
+    )
+
+    assert resolution.previous_state is not None
+    assert resolution.previous_state.task_id == "task-failed"
+
+
+def test_pending_gene_slot_is_filled_by_short_answer(db_session: Session) -> None:
+    save_state(
+        db_session,
+        task_id="task-clarify",
+        status=TaskStatus.WAITING_FOR_CLARIFICATION,
+        pending_slot="gene_symbol",
+    )
+
+    resolution = resolver(db_session).resolve(
+        session_id="session-1",
+        task_id="task-answer",
+        user_message="TP53",
+    )
+
+    assert resolution.mode == "normal"
+    assert resolution.gene_symbol == "TP53"
+    assert resolution.selected_pmid is None
+    assert "gene_symbol=TP53" in resolution.rewritten_message
+    assert resolution.previous_state is not None
+    assert resolution.previous_state.task_id == "task-clarify"
+
+
+def test_pending_pmid_slot_accepts_bare_pmid(db_session: Session) -> None:
+    save_state(
+        db_session,
+        task_id="task-clarify",
+        status=TaskStatus.WAITING_FOR_CLARIFICATION,
+        pending_slot="pmid",
+        pmids=["42805448", "42805449"],
+    )
+
+    resolution = resolver(db_session).resolve(
+        session_id="session-1",
+        task_id="task-answer",
+        user_message="42805449",
+    )
+
+    assert resolution.selected_pmid == "42805449"
+    assert resolution.gene_symbol is None
+    assert "pmid=42805449" in resolution.rewritten_message
+
+
+def test_pending_slot_falls_through_when_answer_has_no_value(db_session: Session) -> None:
+    save_state(
+        db_session,
+        task_id="task-clarify",
+        status=TaskStatus.WAITING_FOR_CLARIFICATION,
+        pending_slot="gene_symbol",
+    )
+
+    resolution = resolver(db_session).resolve(
+        session_id="session-1",
+        task_id="task-answer",
+        user_message="算了，先换个话题。",
+    )
+
+    assert resolution.mode == "normal"
+    assert resolution.gene_symbol is None
+    assert resolution.clarification_slot is None
+
+
+def test_gene_clarification_records_pending_slot(db_session: Session) -> None:
+    save_state(
+        db_session,
+        task_id="task-clarify",
+        status=TaskStatus.WAITING_FOR_CLARIFICATION,
+        pending_slot="gene_symbol",
+    )
+
+    resolution = resolver(db_session).resolve(
+        session_id="session-1",
+        task_id="task-answer",
+        user_message="换成小鼠再看一下。",
+    )
+
+    assert resolution.mode == "clarification"
+    assert resolution.clarification_slot == "gene_symbol"

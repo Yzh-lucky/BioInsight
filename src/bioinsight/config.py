@@ -68,7 +68,10 @@ class Settings(BaseSettings):
     artifact_dir: Path = Path("./data/artifacts")
 
     agent_max_steps: int = Field(default=12, gt=0, le=100)
+    agent_max_concurrent_tasks: int = Field(default=3, ge=1, le=16)
     tool_max_retries: int = Field(default=2, ge=0, le=10)
+    # 追问复用历史证据时，超过这个天数的文献结论要在答案里标注为过期
+    evidence_max_age_days: int = Field(default=30, ge=1, le=3650)
 
     @field_validator("log_level")
     @classmethod

@@ -1,13 +1,13 @@
 import re
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel
 
 from bioinsight.agent.context import ContextResolution, ContextResolver
-from bioinsight.agent.intent import IntentParser
-from bioinsight.agent.planner import ExecutionPlan, Planner
+from bioinsight.agent.intent import IntentParser, ParsedIntent
+from bioinsight.agent.planner import ExecutionPlan, PlannedStep, Planner
 from bioinsight.agent.state import EvidenceItem, RuntimeIssue, TaskRunResult
 from bioinsight.config import Settings
 from bioinsight.core.errors import BioInsightError, ErrorCode
@@ -29,7 +29,31 @@ from bioinsight.tools.executor import ToolExecutor
 from bioinsight.tools.registry import ToolRegistry
 
 logger = get_logger(__name__)
-_OUTPUT_REFERENCE_PATTERN = re.compile(r"^\$\{?([A-Za-z0-9_-]+)\.([A-Za-z0-9_.-]+)\}?$")
+# 规划器的占位符写法不统一：$step.field、$<step>.field、${step.field} 都要认
+_OUTPUT_REFERENCE_PATTERN = re.compile(r"^([A-Za-z0-9_-]+)\.([A-Za-z0-9_.-]+)$")
+
+
+def parse_output_reference(value: str) -> tuple[str, str] | None:
+    """把一处占位符解析成 ``(step_id, field_path)``；不是占位符时返回 ``None``。
+
+    规划器有时把提示词里的元变量括号一起写进字面量（``$<lookup>.gene_id``），
+    也可能用整体包裹的写法（``${lookup.gene_id}``），两种都要还原成标准形式。
+    """
+
+    if not value.startswith("$") or len(value) < 2:
+        return None
+    body = value[1:]
+    if len(body) >= 3 and body.startswith("{") and body.endswith("}"):
+        body = body[1:-1]
+    if body.startswith("<"):
+        head, separator, tail = body.partition(">")
+        if not separator:
+            return None
+        body = f"{head[1:]}{tail}"
+    match = _OUTPUT_REFERENCE_PATTERN.fullmatch(body)
+    if match is None:
+        return None
+    return match.group(1), match.group(2)
 
 
 class _EmptyDependencyOutput(Exception):
@@ -127,6 +151,7 @@ class AgentRuntime:
                         task,
                         resolution.clarification_needed
                         or "需要补充信息后才能继续执行。",
+                        slot=resolution.clarification_slot,
                     )
                 if resolution.mode == "reuse_evidence":
                     return self._finish_reuse(task, resolution)
@@ -140,9 +165,24 @@ class AgentRuntime:
                 if intent.entities.pmid is not None:
                     task.selected_pmid = intent.entities.pmid
                 if intent.clarification_needed is not None:
-                    return self._finish_clarification(task, intent.clarification_needed)
+                    if self._clarification_is_redundant(intent, resolution):
+                        intent = intent.model_copy(update={"clarification_needed": None})
+                    else:
+                        return self._finish_clarification(
+                            task,
+                            intent.clarification_needed,
+                            slot=(
+                                "gene_symbol"
+                                if intent.entities.gene_symbol is None
+                                and "基因" in intent.clarification_needed
+                                else None
+                            ),
+                        )
 
-                plan = await self.planner.create_plan(task_id=task_id, intent=intent)
+                plan = self._pmid_details_plan(intent) or await self.planner.create_plan(
+                    task_id=task_id,
+                    intent=intent,
+                )
                 if plan.clarification_needed is not None:
                     return self._finish_clarification(task, plan.clarification_needed)
 
@@ -231,6 +271,48 @@ class AgentRuntime:
             evidence=evidence,
             artifacts=artifacts,
             steps_executed=0,
+        )
+
+    @staticmethod
+    def _clarification_is_redundant(
+        intent: ParsedIntent,
+        resolution: ContextResolution,
+    ) -> bool:
+        """上下文或实体已经足够确定时，忽略模型另行提出的澄清。
+
+        例：用户句子里已有 PMID 或基因，模型仍反问「要查哪一篇 / 哪个基因」，
+        这类澄清会把一次本可执行的请求变成等待澄清。
+        """
+
+        if intent.entities.pmid is not None or resolution.selected_pmid is not None:
+            return True
+        if intent.entities.gene_symbol is not None or intent.entities.gene_id is not None:
+            return True
+        if resolution.gene_symbol is not None:
+            return True
+        return intent.user_intent == "literature_search" and bool(
+            intent.entities.literature_query
+        )
+
+    @staticmethod
+    def _pmid_details_plan(intent: ParsedIntent) -> ExecutionPlan | None:
+        """PMID 已明确且只要这篇文献时，直接取详情，不再交给 planner 规划检索。
+
+        否则规划器会把「PMID 41272918 的摘要」当成关键词丢给 PubMed 自由文本检索，
+        取回一批无关文献。
+        """
+
+        if intent.entities.pmid is None or intent.user_intent != "literature_search":
+            return None
+        return ExecutionPlan(
+            steps=[
+                PlannedStep(
+                    step_id="fetch_article",
+                    tool_name="get_article_details",
+                    args={"pmids": [intent.entities.pmid]},
+                    purpose=f"Load the article identified by PMID {intent.entities.pmid}.",
+                )
+            ]
         )
 
     async def _execute_plan(
@@ -385,7 +467,7 @@ class AgentRuntime:
                 if result is not None:
                     return result
             return None
-        if not isinstance(value, str) or _OUTPUT_REFERENCE_PATTERN.fullmatch(value) is None:
+        if not isinstance(value, str) or parse_output_reference(value) is None:
             return None
         resolved = cls._resolve_arguments(value, step_outputs)
         if resolved is None or resolved == "" or resolved == []:
@@ -404,10 +486,13 @@ class AgentRuntime:
         if not isinstance(value, str):
             return value
 
-        match = _OUTPUT_REFERENCE_PATTERN.fullmatch(value)
-        if match is None:
+        reference = parse_output_reference(value)
+        if reference is None:
+            if value.startswith("$") and len(value) > 1:
+                # 以 $ 开头却不是合法占位符：宁可报模型输出异常，也别把字面量喂给工具
+                raise ValueError(f"malformed output reference: {value}")
             return value
-        step_id, field_path = match.groups()
+        step_id, field_path = reference
         if step_id not in step_outputs:
             raise ValueError(f"unresolved output reference: {value}")
         current = step_outputs[step_id]
@@ -459,6 +544,7 @@ class AgentRuntime:
                 source=result.source,
                 data=self._evidence_data(data),
                 retrieved_at=result.retrieved_at,
+                origin_task_id=task.task_id,
             )
         )
         return [
@@ -568,9 +654,16 @@ class AgentRuntime:
             if step.status is not StepStatus.COMPLETED:
                 step.status = StepStatus.SKIPPED
 
-    def _finish_clarification(self, task: TaskState, question: str) -> TaskRunResult:
+    def _finish_clarification(
+        self,
+        task: TaskState,
+        question: str,
+        *,
+        slot: Literal["gene_symbol", "pmid"] | None = None,
+    ) -> TaskRunResult:
         task.status = TaskStatus.WAITING_FOR_CLARIFICATION
         task.pending_clarification = question
+        task.pending_slot = slot
         self.task_repository.save(task)
         if self.session_repository is not None:
             self.session_repository.add_message(

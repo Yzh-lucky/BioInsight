@@ -2,6 +2,7 @@ from typing import Literal
 
 from pydantic import Field
 
+from bioinsight.agent.identifiers import extract_pmid, extract_sequence_type
 from bioinsight.agent.prompts import build_intent_messages
 from bioinsight.domain.enums import SequenceType
 from bioinsight.domain.models import DomainModel
@@ -63,13 +64,27 @@ class IntentParser:
         entity_updates: dict[str, object] = {}
         clarification = intent.clarification_needed
 
+        if intent.entities.pmid is None:
+            explicit_pmid = extract_pmid(user_message)
+            if explicit_pmid is not None:
+                entity_updates["pmid"] = explicit_pmid
+
         if intent.user_intent in _BIOMEDICAL_INTENTS and intent.entities.species is None:
             entity_updates["species"] = "human"
             _append_unique(assumptions, "未指定物种，默认使用 human")
 
-        if intent.user_intent in _SEQUENCE_INTENTS and intent.entities.sequence_type is None:
-            entity_updates["sequence_type"] = SequenceType.CDNA
-            _append_unique(assumptions, "未指定序列类型，默认使用 cdna")
+        if intent.user_intent in _SEQUENCE_INTENTS:
+            text_sequence_type = extract_sequence_type(user_message)
+            if text_sequence_type is not None:
+                if text_sequence_type != intent.entities.sequence_type:
+                    entity_updates["sequence_type"] = text_sequence_type
+                    _append_unique(
+                        assumptions,
+                        f"序列类型按原文判定为 {text_sequence_type.value}",
+                    )
+            elif intent.entities.sequence_type is None:
+                entity_updates["sequence_type"] = SequenceType.CDNA
+                _append_unique(assumptions, "未指定序列类型，默认使用 cdna")
 
         if (
             intent.user_intent in _SEQUENCE_INTENTS

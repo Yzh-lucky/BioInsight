@@ -1,12 +1,13 @@
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
+from bioinsight.domain.enums import TaskStatus
 from bioinsight.domain.models import TaskState
 from bioinsight.storage.models import (
     LLMUsageRecord,
@@ -20,6 +21,27 @@ from bioinsight.storage.models import (
 )
 
 type SessionSource = Session | sessionmaker[Session]
+
+# 追问上下文最多向前扫描多少个已结束任务，以及回溯的时间窗（与证据时效默认值一致）
+_CONTEXT_SCAN_LIMIT = 10
+_CONTEXT_LOOKBACK_DAYS = 30
+
+
+def _as_utc(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+def _carries_context(state: TaskState) -> bool:
+    """判断一条任务状态是否还带着可继承的上下文。"""
+
+    return bool(
+        state.pmids
+        or state.evidence
+        or state.artifacts
+        or state.active_gene
+        or state.selected_pmid
+        or state.sequence_accession
+    )
 
 
 @dataclass(frozen=True)
@@ -292,18 +314,102 @@ class TaskRepository(_Repository):
             return None
         return TaskState.model_validate(record.state_json)
 
-    def get_latest_for_session(self, session_id: str) -> TaskState | None:
+    def get_follow_up_context(
+        self,
+        session_id: str,
+        *,
+        include_failed: bool = False,
+        exclude_task_id: str | None = None,
+    ) -> TaskState | None:
+        """Resolve the state that a follow-up turn should inherit.
+
+        Queued tasks have no context yet, and a running task is the caller itself
+        (TaskManager writes an empty row before the turn resolves context), so both are
+        skipped. Failed and cancelled tasks are also skipped unless the caller explicitly
+        asks for them (retry-style messages). ``exclude_task_id`` is a second guard so the
+        current turn can never become its own anchor.
+
+        The anchor is the most recent finished task that still carries context. Empty
+        placeholders (a clarification saved before its inherited state was written, a turn
+        interrupted mid-write) are skipped rather than inherited, otherwise one empty row
+        would erase the whole session memory. The pending clarification slot always comes
+        from the most recent finished task, so answering "TP53" still works even when the
+        anchor was backfilled from an older turn.
+        """
+
+        excluded = {TaskStatus.QUEUED.value, TaskStatus.RUNNING.value}
+        if not include_failed:
+            excluded |= {TaskStatus.FAILED.value, TaskStatus.CANCELLED.value}
+        conditions = [
+            TaskRecord.session_id == session_id,
+            TaskRecord.status.notin_(excluded),
+        ]
+        if exclude_task_id is not None:
+            conditions.append(TaskRecord.task_id != exclude_task_id)
         with self._session_scope() as session:
             statement = (
                 select(TaskRecord)
-                .where(TaskRecord.session_id == session_id)
+                .where(*conditions)
                 .order_by(TaskRecord.updated_at.desc(), TaskRecord.created_at.desc())
-                .limit(1)
+                .limit(_CONTEXT_SCAN_LIMIT)
             )
-            record = session.scalar(statement)
-        if record is None:
+            records = list(session.scalars(statement))
+
+        if not records:
             return None
-        return TaskState.model_validate(record.state_json)
+        latest = TaskState.model_validate(records[0].state_json)
+        if _carries_context(latest):
+            return latest
+
+        cutoff = utc_now() - timedelta(days=_CONTEXT_LOOKBACK_DAYS)
+        anchor: TaskState | None = None
+        for record in records[1:]:
+            if _as_utc(record.updated_at) < cutoff:
+                break
+            candidate = TaskState.model_validate(record.state_json)
+            if _carries_context(candidate):
+                anchor = candidate
+                break
+        if anchor is None:
+            # 全新会话的首次澄清：没有可继承的记忆，但仍要保留槽位
+            return latest
+        return anchor.model_copy(
+            update={
+                "pending_slot": latest.pending_slot,
+                "pending_clarification": latest.pending_clarification,
+            }
+        )
+
+    def mark_status(self, task_id: str, status: TaskStatus) -> bool:
+        """Update both the indexed column and the embedded state in one write."""
+
+        with self._session_scope() as session:
+            record = session.get(TaskRecord, task_id)
+            if record is None:
+                return False
+            state = TaskState.model_validate(record.state_json)
+            if state.status is status:
+                return False
+            state.status = status
+            record.status = status.value
+            record.state_json = state.model_dump(mode="json")
+            record.updated_at = utc_now()
+            session.commit()
+            return True
+
+    def list_states_by_status(self, statuses: Sequence[TaskStatus]) -> list[TaskState]:
+        """Return task states currently parked in one of the given statuses."""
+
+        if not statuses:
+            return []
+        with self._session_scope() as session:
+            statement = select(TaskRecord).where(
+                TaskRecord.status.in_([status.value for status in statuses])
+            )
+            return [
+                TaskState.model_validate(record.state_json)
+                for record in session.scalars(statement)
+            ]
 
     def list_records_for_session(self, session_id: str) -> list[TaskRecord]:
         with self._session_scope() as session:

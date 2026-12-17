@@ -8,8 +8,16 @@ from bioinsight.storage.models import Base
 
 
 def _enable_sqlite_foreign_keys(dbapi_connection: Any, connection_record: Any) -> None:
+    """每个连接都要打开的 SQLite 设置。
+
+    WAL 让读写互不阻塞，busy_timeout 让并发写等待而不是直接报 "database is locked"，
+    这是多个会话任务同时落库的前提。
+    """
+
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.execute("PRAGMA journal_mode=WAL")
+    cursor.execute("PRAGMA busy_timeout=5000")
     cursor.close()
 
 

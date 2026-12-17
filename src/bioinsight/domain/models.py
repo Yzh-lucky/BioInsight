@@ -1,6 +1,6 @@
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -65,6 +65,8 @@ class EvidenceRecord(DomainModel):
     source: str = Field(min_length=1)
     data: Any
     retrieved_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    # 该记录最初由哪一轮任务产生；继承到后续轮次时保持不变，用于区分「本轮新增 / 历史继承」
+    origin_task_id: str | None = Field(default=None, min_length=1)
 
 
 class LiteratureArticle(DomainModel):
@@ -123,5 +125,6 @@ class TaskState(DomainModel):
     steps: list[PlanStep] = Field(default_factory=list)
     evidence: list[EvidenceRecord] = Field(default_factory=list)
     pending_clarification: str | None = None
+    pending_slot: Literal["gene_symbol", "pmid"] | None = None
     step_count: int = Field(default=0, ge=0)
     status: TaskStatus = TaskStatus.CREATED

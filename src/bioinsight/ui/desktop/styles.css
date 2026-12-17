@@ -582,6 +582,45 @@ input:focus-visible,
   background: var(--primary);
 }
 
+/* 侧栏状态条：只换同一根 2px 竖条的颜色，不改变行布局与尺寸 */
+.session-state.is-queued {
+  background: var(--primary-border-strong);
+}
+
+.session-state.is-running {
+  background: var(--primary);
+  animation: session-state-breathe 1.6s ease-in-out infinite;
+}
+
+.session-state.is-waiting {
+  background: var(--warning);
+}
+
+.session-state.is-failed {
+  background: var(--danger);
+}
+
+.session-state.is-unread {
+  background: var(--primary);
+}
+
+@keyframes session-state-breathe {
+  0%,
+  100% {
+    opacity: 0.42;
+  }
+
+  50% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-state.is-running {
+    animation: none;
+  }
+}
+
 .session-copy {
   min-width: 0;
 }
@@ -1567,6 +1606,21 @@ input:focus-visible,
   color: var(--text-muted);
   font-family: var(--mono);
   font-size: 12px;
+}
+
+.record-origin {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(55, 174, 146, 0.12);
+  color: var(--primary);
+  font-size: 11px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.record-origin.is-inherited {
+  background: rgba(214, 158, 46, 0.14);
+  color: #b7862b;
 }
 
 .record-title {

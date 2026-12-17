@@ -186,20 +186,34 @@ https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi
 
 ### NCBI 序列实现约束
 
-真实 spike（2026-11-30）：
+发现 → 详情 → 下载三步都走 NCBI E-utilities，按 `sequence_type` 分支：
 
-- Gene ID `7157` → ELink 返回 26 个 RefSeq RNA 链接；
-- 最终选择 `NM_000546.6`（TP53 transcript variant 1）；
-- 真实 FASTA 序列长度为 `2512`；
-- FASTA SHA-256 为 `sha256:b29a603f664c8853c80d7550de1db1cf859f9d987a78c0fd81029543ac3fb318`。
+| sequence_type | 发现（esearch） | 详情/下载 db | accession 前缀 |
+|---|---|---|---|
+| `cdna` | `<gene_id>[gene] AND srcdb_refseq[prop] AND biomol_mrna[prop]` | `nuccore` | `NM_` |
+| `genomic` | `<gene_id>[gene] AND srcdb_refseq[prop] AND biomol_genomic[prop]` | `nuccore` | `NG_` |
+| `protein` | `<gene_id>[gene] AND srcdb_refseq[prop]` | `protein` | `NP_` |
 
-转录本选择规则：
+`retmax=100`；详情取 `accessionversion` 与 `title`；下载用 `rettype=fasta`、`retmode=text`。只接受 `NG_` 基因区记录，不拉取整条染色体（`NC_`）。
 
-1. 只考虑 `NM_` 开头的 curated RefSeq mRNA；
-2. 优先标题包含 `transcript variant 1` 的转录本；
-3. 多个 variant 1 时，选择基础 accession 数字最小者作为确定性 tie-break；
-4. 没有 variant 1 且存在多个 `NM_` 时返回 `AMBIGUOUS_ENTITY` 和候选列表；
-5. 没有 `NM_` 转录本时返回 `NOT_FOUND`。
+> 早期实现用 `elink.fcgi` 的 `gene_nuccore_refseqrna` 链接来发现转录本。NCBI 已不再为 gene→nuccore 返回 `linksetdbs`（JSON 与 XML、`neighbor_history` 均为空，TP53 / BRCA1 / Trp53 三个基因、三种 linkname 全部为 0），因此改为用 ESearch 直接检索，其余步骤不变。
+
+真实 spike（2026-12-17，真实接口）：
+
+- `7157` human → cdna `NM_000546.6`（2512 bp）、genomic `NG_017013.2`（32772 bp）、protein `NP_001394193.1`（393 aa）；
+- `22059` mouse → cdna `NM_011640.4`（1728 bp）、protein `NP_001120705.1`（381 aa）；小鼠无 RefSeq 基因区记录，genomic 返回 `NOT_FOUND` 并给出改用其他类型的建议。
+
+错误映射：
+
+- ESearch 明确返回空 `idlist` → `NOT_FOUND`，提示按类型排查并给出「可改用其他序列类型」建议；
+- ESearch 结构缺失或 ID 非数字 → `UPSTREAM_UNAVAILABLE`（不误报成「基因没有转录本」）；
+- genomic 只命中 `NC_` 染色体记录 → `NOT_FOUND`（不下载整条染色体）。
+
+选择规则：
+
+1. cdna：只看 `NM_`，优先标题含 `transcript variant 1`，多个时取基础 accession 数字最小者；无 variant 1 且多个候选返回 `AMBIGUOUS_ENTITY`；
+2. genomic / protein：按 ESearch 相关性顺序取第一条 `NG_` / `NP_`（避免无明确版本号时反复澄清）；
+3. 没有符合前缀的候选时返回 `NOT_FOUND`。
 
 FASTA 写入 `ARTIFACT_DIR/sequences/<accession>.fasta`，工具结果只返回 accession、长度、artifact 路径、来源 URL、checksum 和检索时间，不返回完整序列正文。
 
@@ -224,7 +238,7 @@ T02 起，以下结构由 `bioinsight.domain.models` 统一定义，业务模块
 
 | 模型 | 关键字段 | 默认/约束 |
 |---|---|---|
-| `TaskState` | `session_id`、`task_id`、`user_intent`、`active_gene`、`species`、`pmids`、`selected_pmid`、`sequence_accession`、`artifacts`、`steps`、`evidence`、`pending_clarification`、`step_count`、`status` | `species=human`、`step_count=0`、`status=created` |
+| `TaskState` | `session_id`、`task_id`、`user_intent`、`active_gene`、`species`、`pmids`、`selected_pmid`、`sequence_accession`、`artifacts`、`steps`、`evidence`、`pending_clarification`、`pending_slot`、`step_count`、`status` | `species=human`、`step_count=0`、`status=created`、`pending_slot` 仅取 `gene_symbol`/`pmid` |
 | `PlanStep` | `step_id`、`tool_name`、`arguments`、`description`、`depends_on`、`status` | `status=pending` |
 | `EvidenceRecord` | `step_id`、`tool_name`、`source`、`data`、`retrieved_at` | 持久化工具证据，供多轮追问复用 |
 | `ToolError` | `code`、`message`、`retryable`、`suggestions` | `retryable` 由错误码自动推导 |
@@ -233,7 +247,7 @@ T02 起，以下结构由 `bioinsight.domain.models` 统一定义，业务模块
 | `GeneRecord` | `gene_id`、`official_symbol`、`species`、`aliases`、`source_url` | `species=human` |
 | `SequenceArtifact` | `accession`、`sequence_type`、`species`、`length`、`artifact_path`、`source_url`、`checksum`、`retrieved_at` | 不包含完整序列正文 |
 
-所有领域模型均禁止未知字段，避免工具或 LLM 传入未声明数据。`TaskState.steps` 从 T11 起持久化计划步骤及其 pending/running/completed/failed/skipped 状态；`TaskState.evidence` 从 T12 起保存可复用的工具证据。
+所有领域模型均禁止未知字段，避免工具或 LLM 传入未声明数据。`TaskState.steps` 从 T11 起持久化计划步骤及其 pending/running/completed/failed/skipped 状态；`TaskState.evidence` 从 T12 起保存可复用的工具证据；`TaskState.pending_slot` 记录待澄清槽位，供下一轮直接填槽。
 
 ## 状态枚举
 

@@ -1,14 +1,9 @@
 ﻿const API_BASE = '';
+const TASK_IN_FLIGHT = new Set(['queued', 'running']);
+
 const state = {
   sessionId: null,
-  taskId: null,
-  messages: [],
-  latestPayload: null,
-  taskState: null,
-  trace: null,
-  busy: false,
   activeTab: 'evidence',
-  sessionStatus: null,
   sessions: [],
   historyLoading: false,
   historyError: null,
@@ -16,9 +11,67 @@ const state = {
   pendingDeleteSessionId: null,
   deleteConfirmReturnFocus: null,
   historyMenu: null,
-  taskTitleText: null,
   drafts: {},
+  // sessionId -> 会话视图；每个会话的任务状态、消息、事件流彼此独立
+  buckets: new Map(),
 };
+
+function createBucket(sessionId) {
+  return {
+    sessionId,
+    messages: [],
+    latestPayload: null,
+    taskId: null,
+    taskState: null,
+    trace: null,
+    status: null,
+    taskTitleText: null,
+    unread: false,
+    stream: null,
+  };
+}
+
+function bucketFor(sessionId) {
+  if (!sessionId) return null;
+  let bucket = state.buckets.get(sessionId);
+  if (!bucket) {
+    bucket = createBucket(sessionId);
+    state.buckets.set(sessionId, bucket);
+  }
+  return bucket;
+}
+
+function activeBucket() {
+  return bucketFor(state.sessionId);
+}
+
+function activeMessages() {
+  return activeBucket()?.messages || [];
+}
+
+function activePayload() {
+  return activeBucket()?.latestPayload || null;
+}
+
+function activeTaskId() {
+  return activeBucket()?.taskId || null;
+}
+
+function activeTaskState() {
+  return activeBucket()?.taskState || null;
+}
+
+function activeTrace() {
+  return activeBucket()?.trace || null;
+}
+
+function isSessionBusy(bucket) {
+  return Boolean(bucket && TASK_IN_FLIGHT.has(bucket.status));
+}
+
+function isActiveBusy() {
+  return isSessionBusy(activeBucket());
+}
 
 const els = {
   appWindow: document.getElementById('appWindow'),
@@ -31,7 +84,6 @@ const els = {
   menuFocusInput: document.getElementById('menuFocusInput'),
   menuToggleTransparency: document.getElementById('menuToggleTransparency'),
   transparencyState: document.getElementById('transparencyState'),
-  menuAbout: document.getElementById('menuAbout'),
   sessionTitle: document.getElementById('sessionTitle'),
   sessionMeta: document.getElementById('sessionMeta'),
   messageList: document.getElementById('messageList'),
@@ -196,19 +248,20 @@ function updateSessionUi() {
     els.sessionMeta.textContent = tr('app.session.connecting');
     return;
   }
+  const bucket = activeBucket();
   const summary = state.sessions.find((item) => item.session_id === state.sessionId);
-  const title = state.taskTitleText
+  const title = bucket?.taskTitleText
     || summary?.title
-    || (state.taskId ? tr('app.session.established') : tr('app.session.newTaskTitle'));
+    || (bucket?.taskId ? tr('app.session.established') : tr('app.session.newTaskTitle'));
   els.sessionTitle.textContent = title;
-  const status = state.sessionStatus;
+  const status = bucket?.status;
   // 任务状态已在任务标题处展示，会话卡片只保留进行中的即时状态，避免重复「已完成」
-  const activeStatus = ['created', 'running', 'waiting_for_clarification'].includes(status);
-  if (state.taskId && activeStatus) {
+  const activeStatus = ['created', 'queued', 'running', 'waiting_for_clarification'].includes(status);
+  if (bucket?.taskId && activeStatus) {
     els.sessionMeta.textContent = taskBadgeLabel(status) || tr('app.session.processing');
   } else if (summary?.message_count) {
     els.sessionMeta.textContent = tr('app.session.messages', { count: summary.message_count });
-  } else if (state.taskId) {
+  } else if (bucket?.taskId) {
     els.sessionMeta.textContent = tr('app.session.followUp');
   } else {
     els.sessionMeta.textContent = tr('app.session.waitingFirst');
@@ -274,26 +327,64 @@ function historyMessagesFromDetail(detail) {
   });
 }
 
-function syncSessionFromHistory(detail) {
+function hydrateBucketFromDetail(detail) {
   const tasks = Array.isArray(detail?.tasks) ? detail.tasks : [];
   const messages = historyMessagesFromDetail(detail);
   const latestTask = tasks.length ? tasks[tasks.length - 1] : null;
   const latestAssistant = [...messages].reverse().find((message) => message.role === 'assistant');
-  state.sessionId = detail.session_id;
-  state.messages = messages;
-  state.taskState = latestTask;
-  state.taskId = latestTask?.task_id || latestAssistant?.taskId || null;
-  state.latestPayload = latestAssistant?.payload || null;
-  state.trace = null;
-  state.taskTitleText = detail.title || null;
-  state.sessionStatus = latestTask?.status || null;
-  updateTaskSummary(detail.title || null, state.latestPayload);
+  const bucket = bucketFor(detail.session_id);
+  bucket.messages = messages;
+  bucket.taskState = latestTask;
+  bucket.taskId = latestTask?.task_id || latestAssistant?.taskId || null;
+  bucket.latestPayload = latestAssistant?.payload || null;
+  bucket.trace = null;
+  bucket.taskTitleText = detail.title || null;
+  bucket.status = latestTask?.status || null;
+  bucket.unread = false;
+  return bucket;
+}
+
+// 切换会话只换视图，不动任何会话自己的任务与事件流
+function showSession(sessionId) {
+  state.sessionId = sessionId;
+  const bucket = bucketFor(sessionId);
+  if (bucket) bucket.unread = false;
+  updateSessionUi();
   renderMessages();
   renderInspector();
-  renderTraceEmpty();
+  if (bucket?.trace) renderTrace();
+  else renderTraceEmpty();
   updateContextAndStatus();
   setInspectorTab('evidence');
-  syncSendButtonState();
+  syncComposerLock();
+  renderSessionHistory();
+}
+
+// 侧栏状态条：本地任务状态优先，其次是服务端记录的最近任务
+function sessionIndicator(session) {
+  const bucket = state.buckets.get(session.session_id);
+  const status = bucket?.status || null;
+  if (status === 'queued') return 'is-queued';
+  if (status === 'running' || status === 'created') return 'is-running';
+  if (status === 'failed') return 'is-failed';
+  if (status === 'waiting_for_clarification') return 'is-waiting';
+  if (bucket?.unread) return 'is-unread';
+  if (!bucket && TASK_IN_FLIGHT.has(session.latest_task_status)) return 'is-running';
+  return '';
+}
+
+function refreshSessionIndicator(sessionId) {
+  const session = state.sessions.find((item) => item.session_id === sessionId);
+  const row = session
+    ? els.historyList?.querySelector(`[data-session-row="${sessionId}"]`)
+    : null;
+  const bar = row?.querySelector('.session-state');
+  if (!session || !bar) {
+    renderSessionHistory();
+    return;
+  }
+  const indicator = sessionIndicator(session);
+  bar.className = indicator ? `session-state ${indicator}` : 'session-state';
 }
 
 function renderSessionHistory() {
@@ -323,10 +414,11 @@ function renderSessionHistory() {
     const count = Number(session.message_count || 0);
     const meta = `${formatHistoryTime(session.updated_at)} · ${tr('app.history.count', { count })}`;
     const disabled = state.historyLoading ? ' disabled' : '';
+    const indicator = sessionIndicator(session);
     return `
       <div class="session-row history-row${active ? ' active' : ''}" data-history-row data-session-row="${escapeAttribute(session.session_id)}">
         <button class="history-open" type="button" data-session-id="${escapeAttribute(session.session_id)}"${active ? ' aria-current="page"' : ''}${disabled}>
-          <span class="session-state"></span>
+          <span class="session-state${indicator ? ` ${indicator}` : ''}"></span>
           <span class="session-copy">
             <span class="session-title">${escapeHtml(session.title || tr('app.session.newTaskTitle'))}</span>
             <span class="session-meta">${escapeHtml(meta)}</span>
@@ -417,8 +509,9 @@ async function commitSessionRename(sessionId) {
     });
     const target = state.sessions?.find((item) => item.session_id === sessionId);
     if (target) target.title = saved.title || title;
-    // 当前会话的标题同时缓存了一份在 taskTitleText，重命名后要一起更新
-    if (sessionId === state.sessionId) state.taskTitleText = saved.title || title;
+    // 会话视图里缓存了任务标题，重命名后要一起更新
+    const bucket = state.buckets.get(sessionId);
+    if (bucket) bucket.taskTitleText = saved.title || title;
     renderSessionHistory();
     updateSessionUi();
     showToast(tr('app.history.renamed'));
@@ -470,7 +563,7 @@ function attachHistoryMenu(menu) {
 }
 
 function openDeleteConfirm(sessionId) {
-  if (!sessionId || state.busy || state.historyLoading) return;
+  if (!sessionId || state.historyLoading) return;
   const session = state.sessions.find((item) => item.session_id === sessionId);
   const title = session?.title || tr('app.session.untitled');
   state.pendingDeleteSessionId = sessionId;
@@ -498,8 +591,12 @@ async function confirmDeleteSession() {
 }
 
 async function deleteSession(sessionId) {
-  if (!sessionId || state.busy || state.historyLoading) return;
+  if (!sessionId || state.historyLoading) return;
   closeHistoryMenus();
+  const bucket = state.buckets.get(sessionId);
+  if (bucket && isSessionBusy(bucket)) await cancelTask(bucket.taskId);
+  closeTaskStream(bucket);
+  state.buckets.delete(sessionId);
   state.historyLoading = true;
   renderSessionHistory();
   try {
@@ -549,8 +646,16 @@ async function loadSessions({ quiet = true } = {}) {
 }
 
 async function openSession(sessionId, { quiet = false } = {}) {
-  if (!sessionId || state.busy) return false;
+  if (!sessionId) return false;
   saveComposerDraft(state.sessionId);
+  const cached = state.buckets.get(sessionId);
+  // 已经打开过的会话直接用本地视图，切回来不会把正在跑的回答刷掉
+  if (cached && (cached.messages.length || cached.taskId)) {
+    showSession(sessionId);
+    restoreComposerDraft(sessionId);
+    if (!quiet) showToast(tr('app.history.switched'));
+    return true;
+  }
   const requestId = ++state.historyRequestId;
   state.historyLoading = true;
   state.historyError = null;
@@ -558,7 +663,9 @@ async function openSession(sessionId, { quiet = false } = {}) {
   try {
     const detail = await requestJSON(`/sessions/${encodeURIComponent(sessionId)}`);
     if (requestId !== state.historyRequestId) return false;
-    syncSessionFromHistory(detail);
+    hydrateBucketFromDetail(detail);
+    resumeBucketTask(detail.session_id);
+    showSession(detail.session_id);
     restoreComposerDraft(detail.session_id);
     if (!quiet) showToast(tr('app.history.switched'));
     return true;
@@ -590,20 +697,19 @@ function syncComposerHeight() {
 
 function syncSendButtonState() {
   syncComposerHeight();
-  const ready = !state.busy && Boolean(state.sessionId) && Boolean(els.promptInput.value.trim());
+  const ready = !isActiveBusy() && Boolean(state.sessionId) && Boolean(els.promptInput.value.trim());
   els.sendButton.disabled = !ready;
   // 空输入/无会话/发送中显示静默态，有内容时才点亮为主色
   els.sendButton.classList.toggle('is-ready', ready);
 }
 
-function setBusy(busy) {
-  state.busy = busy;
+// 输入区只跟随「当前会话」：别的会话正在执行不影响这里继续提问，也不影响切换
+function syncComposerLock() {
+  const busy = isActiveBusy();
   els.composer.classList.toggle('is-busy', busy);
   els.promptInput.disabled = busy || !state.sessionId;
-  syncSendButtonState();
-  els.newSessionButton.disabled = busy;
-  els.menuNewSession.disabled = busy;
   els.composerHint.textContent = busy ? tr('app.composer.busy') : tr('app.composer.hint');
+  syncSendButtonState();
 }
 
 // 语言切换后重建所有由 JS 渲染的文案，静态节点由 i18n.apply 处理
@@ -614,10 +720,10 @@ function relocalizeApp() {
   renderSessionHistory();
   renderMessages();
   renderInspector();
-  if (state.trace) renderTrace();
+  if (activeTrace()) renderTrace();
   else renderTraceEmpty();
   updateContextAndStatus();
-  setBusy(state.busy);
+  syncComposerLock();
   if (scroll) requestAnimationFrame(() => { scroll.scrollTop = previousTop; });
 }
 
@@ -767,12 +873,13 @@ async function init() {
     els.promptInput.focus();
   } catch (error) {
     renderServiceError(error);
-    setBusy(false);
+    syncComposerLock();
   }
 }
 
 const TASK_BADGES = {
   created: ['app.task.created', 'info', 'i-info'],
+  queued: ['app.task.queued', 'info', 'i-clock'],
   running: ['app.task.running', 'info', 'i-clock'],
   waiting_for_clarification: ['app.task.waiting_clarification', 'warning', 'i-alert'],
   completed: ['app.task.completed', 'success', 'i-check'],
@@ -931,13 +1038,14 @@ function renderServiceError(error) {
 
 function renderMessages() {
   hideScrollBottomButton();
-  if (!state.messages.length) {
+  const messages = activeMessages();
+  if (!messages.length) {
     renderWelcome();
     syncMessageRail();
     syncConversationFade();
     return;
   }
-  els.messageList.innerHTML = state.messages.map((message, index) => {
+  els.messageList.innerHTML = messages.map((message, index) => {
     if (message.role === 'user') {
       return `
         <section class="turn user-turn" data-message-index="${index}">
@@ -1041,7 +1149,7 @@ const reducedMotionQuery = window.matchMedia?.('(prefers-reduced-motion: reduce)
 
 function railMessages() {
   // 只有用户发送的消息对应刻度，助手回答不单独占用刻度
-  return state.messages.filter((message) => message.role === 'user');
+  return activeMessages().filter((message) => message.role === 'user');
 }
 
 function layoutMessageRail() {
@@ -1188,6 +1296,7 @@ function updateCurrentRailTick() {
     tickIndex = Math.min(railState.pinnedIndex, railState.ticks.length - 1);
   } else {
     const turns = container.querySelectorAll('.turn[data-message-index]');
+    const messages = activeMessages();
     const topEdge = container.getBoundingClientRect().top + 8;
     let messageIndex = 0;
     turns.forEach((turn) => {
@@ -1195,8 +1304,8 @@ function updateCurrentRailTick() {
         messageIndex = Number(turn.dataset.messageIndex);
       }
     });
-    for (let i = 0; i <= messageIndex && i < state.messages.length; i += 1) {
-      if (state.messages[i].role === 'user') tickIndex += 1;
+    for (let i = 0; i <= messageIndex && i < messages.length; i += 1) {
+      if (messages[i].role === 'user') tickIndex += 1;
     }
     if (tickIndex < 0) tickIndex = 0;
     if (tickIndex >= railState.ticks.length) tickIndex = railState.ticks.length - 1;
@@ -1280,15 +1389,16 @@ function stripRailMarkdown(text) {
 }
 
 function railPreviewData(tickIndex) {
+  const messages = activeMessages();
   const users = railMessages();
   const message = users[tickIndex];
   const userText = message?.content || '';
   // 刻度只对应用户消息，预览里补充该轮之后的助手回答
   let assistant = null;
-  const start = state.messages.indexOf(message);
+  const start = messages.indexOf(message);
   if (start >= 0) {
-    for (let i = start + 1; i < state.messages.length; i += 1) {
-      const candidate = state.messages[i];
+    for (let i = start + 1; i < messages.length; i += 1) {
+      const candidate = messages[i];
       if (candidate.role === 'user') break;
       if (candidate.role === 'assistant' && !candidate.loading) {
         assistant = candidate;
@@ -1404,7 +1514,7 @@ function railJumpTo(tickIndex) {
   const users = railMessages();
   const message = users[tickIndex];
   if (!message) return;
-  const messageIndex = state.messages.indexOf(message);
+  const messageIndex = activeMessages().indexOf(message);
   if (messageIndex < 0) return;
   const turn = els.conversationScroll.querySelector(`.turn[data-message-index="${messageIndex}"]`);
   if (!turn) return;
@@ -1436,10 +1546,32 @@ function flattenEvidence(payload) {
   const values = [];
   for (const item of payload?.evidence || []) {
     const data = item?.data;
-    if (Array.isArray(data)) values.push(...data.filter((value) => value && typeof value === 'object'));
-    else if (data && typeof data === 'object') values.push(data);
+    const origin = {
+      originTaskId: item?.origin_task_id || null,
+      retrievedAt: item?.retrieved_at || null,
+    };
+    if (Array.isArray(data)) {
+      values.push(
+        ...data
+          .filter((value) => value && typeof value === 'object')
+          .map((value) => ({ ...value, ...origin })),
+      );
+    } else if (data && typeof data === 'object') {
+      values.push({ ...data, ...origin });
+    }
   }
   return values;
+}
+
+function evidenceOriginLabel(article, taskId) {
+  if (!article.originTaskId) return null;
+  if (!taskId || article.originTaskId === taskId) {
+    return { text: tr('app.evidence.currentTurn'), inherited: false };
+  }
+  return {
+    text: tr('app.evidence.inherited', { time: formatTime(article.retrievedAt) }),
+    inherited: true,
+  };
 }
 
 function citationForArticle(citations, article) {
@@ -1468,11 +1600,15 @@ function renderArticles(payload, taskId) {
     const sourceUrl = safeUrl(article.source_url);
     const abstract = String(article.abstract || '').trim();
     const abstractAvailable = Boolean(article.abstract_available) && Boolean(abstract);
+    const origin = evidenceOriginLabel(article, taskId);
+    const originChip = origin
+      ? `<span class="record-origin${origin.inherited ? ' is-inherited' : ''}">${escapeHtml(origin.text)}</span>`
+      : '';
     return `
       <li class="record-row" id="${escapeAttribute(domId)}">
         <span class="record-index">${index + 1}</span>
         <div class="record-content">
-          <div class="record-topline"><span class="source-label">PubMed</span><span class="record-ident">PMID ${escapeHtml(article.pmid)}</span></div>
+          <div class="record-topline"><span class="source-label">PubMed</span><span class="record-ident">PMID ${escapeHtml(article.pmid)}</span>${originChip}</div>
           <h4 class="record-title">${escapeHtml(article.title)}</h4>
           <div class="record-meta">
             ${article.journal ? `<span>${escapeHtml(article.journal)}</span><span>·</span>` : ''}
@@ -1558,7 +1694,7 @@ function renderInspectorEmpty() {
 }
 
 function renderInspector() {
-  const payload = state.latestPayload;
+  const payload = activePayload();
   if (!payload) {
     renderInspectorEmpty();
     return;
@@ -1566,11 +1702,12 @@ function renderInspector() {
   const citations = payload.citations || [];
   const articles = flattenEvidence(payload).filter((item) => item.pmid && item.title);
   const artifacts = payload.artifacts || [];
-  const task = state.taskState;
+  const task = activeTaskState();
+  const taskId = activeTaskId();
   els.evidenceTabCount.textContent = String(citations.length || articles.length + artifacts.length);
   const evidenceItems = citations.map((citation) => {
     const identifier = citation.accession || citation.pmid || citation.identifier || tr('app.source.unknown');
-    const target = state.taskId ? evidenceDomId(state.taskId, citation.key) : '';
+    const target = taskId ? evidenceDomId(taskId, citation.key) : '';
     return `
       <button class="evidence-item" type="button" data-evidence-key="${escapeAttribute(citation.key || '')}" data-evidence-target="${escapeAttribute(target)}">
         <span class="evidence-key">${escapeHtml(citation.key || '—')}</span>
@@ -1609,7 +1746,7 @@ function renderInspector() {
         <li><svg class="icon"><use href="#i-check"></use></svg>${escapeHtml(tr('app.source.verified1', { count: citations.length }))}</li>
         <li><svg class="icon"><use href="#i-check"></use></svg>${escapeHtml(tr('app.source.verified2', { count: artifacts.length }))}</li>
         <li><svg class="icon"><use href="#i-shield"></use></svg>${escapeHtml(tr('app.source.verified3'))}</li>
-        <li><svg class="icon"><use href="#i-clock"></use></svg>${escapeHtml(tr('app.source.taskId', { id: shortId(state.taskId || '—', 18) }))}</li>
+        <li><svg class="icon"><use href="#i-clock"></use></svg>${escapeHtml(tr('app.source.taskId', { id: shortId(taskId || '—', 18) }))}</li>
       </ul>
     </details>`;
 }
@@ -1630,12 +1767,12 @@ function renderTraceEmpty() {
       <div class="inspector-section-head"><h3>${escapeHtml(tr('app.trace.title'))}</h3><span>${escapeHtml(tr('app.trace.readonly'))}</span></div>
       <div class="inspector-empty"><strong>${escapeHtml(tr('app.trace.emptyTitle'))}</strong>${escapeHtml(tr('app.trace.emptyBody'))}</div>
     </section>`;
-  els.traceButton.disabled = !state.taskId;
+  els.traceButton.disabled = !activeTaskId();
   setTraceButtonLabel(tr('app.trace.load'));
 }
 
 function renderTrace() {
-  const trace = state.trace;
+  const trace = activeTrace();
   if (!trace) {
     renderTraceEmpty();
     return;
@@ -1684,15 +1821,17 @@ function renderTrace() {
   setTraceButtonLabel(tr('app.trace.refresh'));
 }
 
-function updateTaskSummary(prompt, payload) {
+function updateTaskSummary(bucket, prompt, payload) {
+  const target = bucket || activeBucket();
+  if (!target) return;
   const text = String(prompt || '').trim();
-  state.taskTitleText = text ? (text.length > 28 ? `${text.slice(0, 28)}…` : text) : null;
-  state.sessionStatus = payload?.status || null;
+  if (text) target.taskTitleText = text.length > 28 ? `${text.slice(0, 28)}…` : text;
+  if (payload) target.status = payload.status || target.status;
   updateSessionUi();
 }
 
 function updateContextAndStatus() {
-  const payload = state.latestPayload;
+  const payload = activePayload();
   const citations = payload?.citations || [];
   const articles = payload ? flattenEvidence(payload).filter((item) => item.pmid && item.title) : [];
   const artifacts = payload?.artifacts || [];
@@ -1706,30 +1845,17 @@ function updateContextAndStatus() {
 }
 
 async function createSession({ quiet = false } = {}) {
-  if (state.busy) return;
   saveComposerDraft(state.sessionId);
   try {
     const payload = await requestJSON('/sessions', { method: 'POST' });
-    state.sessionId = payload.session_id;
-    state.taskId = null;
-    state.messages = [];
-    state.latestPayload = null;
-    state.taskState = null;
-    state.trace = null;
-    state.taskTitleText = null;
-    state.sessionStatus = null;
+    state.buckets.set(payload.session_id, createBucket(payload.session_id));
+    showSession(payload.session_id);
     restoreComposerDraft(payload.session_id);
-    updateTaskSummary(null);
-    renderMessages();
     renderInspectorEmpty();
-    renderTraceEmpty();
-    setInspectorTab('evidence');
-    updateContextAndStatus();
     await loadSessions({ quiet: true });
     updateSessionUi();
     renderSessionHistory();
     if (!quiet) showToast(tr('app.toast.sessionCreated'));
-    syncSendButtonState();
     els.promptInput.focus();
   } catch (error) {
     renderServiceError(error);
@@ -1738,82 +1864,222 @@ async function createSession({ quiet = false } = {}) {
 }
 
 
+function makeClientMessageId() {
+  const random = window.crypto?.randomUUID
+    ? window.crypto.randomUUID().slice(0, 8)
+    : Math.random().toString(36).slice(2, 10);
+  return `${Date.now().toString(36)}-${random}`;
+}
+
+function failurePayload(error) {
+  return {
+    task_id: null,
+    status: 'failed',
+    answer: null,
+    answer_status: 'failed',
+    citations: [],
+    evidence: [],
+    artifacts: [],
+    errors: [{
+      code: error?.code || 'ERROR',
+      message: error?.message || tr('app.message.requestFailed'),
+      retryable: Boolean(error?.retryable),
+    }],
+    clarification_needed: null,
+  };
+}
+
 async function sendPrompt() {
   const prompt = els.promptInput.value.trim();
-  if (!prompt || state.busy) return;
+  if (!prompt || isActiveBusy()) return;
   if (!state.sessionId) {
     await createSession({ quiet: true });
     if (!state.sessionId) return;
   }
+  const sessionId = state.sessionId;
+  const bucket = bucketFor(sessionId);
   const startedAt = new Date().toISOString();
-  state.messages.push({ role: 'user', content: prompt });
-  state.messages.push({ role: 'assistant', loading: true, startedAt });
-  state.busy = true;
+  bucket.messages.push({ role: 'user', content: prompt });
+  bucket.messages.push({ role: 'assistant', loading: true, startedAt });
+  bucket.status = 'queued';
   els.promptInput.value = '';
-  delete state.drafts[state.sessionId];
+  delete state.drafts[sessionId];
   syncComposerScroll();
-  setBusy(true);
+  syncComposerLock();
   renderMessages();
-  updateTaskSummary(prompt);
+  updateTaskSummary(bucket, prompt);
+  renderSessionHistory();
   try {
-    const payload = await requestJSON(`/sessions/${encodeURIComponent(state.sessionId)}/messages`, {
+    const accepted = await requestJSON(`/sessions/${encodeURIComponent(sessionId)}/turns`, {
       method: 'POST',
-      body: JSON.stringify({ message: prompt }),
+      body: JSON.stringify({ message: prompt, client_message_id: makeClientMessageId() }),
     });
-    state.messages = state.messages.filter((message) => !message.loading);
-    state.latestPayload = payload;
-    state.taskId = payload.task_id;
-    state.trace = null;
-    state.messages.push({
-      role: 'assistant',
-      payload,
-      taskId: payload.task_id,
-      completedAt: new Date().toISOString(),
-    });
-    try {
-      state.taskState = await requestJSON(`/tasks/${encodeURIComponent(payload.task_id)}`);
-    } catch {
-      state.taskState = null;
+    // 幂等命中：这个 client_message_id 之前已经跑完，直接拿回结果
+    if (accepted && Object.hasOwn(accepted, 'answer')) {
+      finishTurn(sessionId, accepted);
+      return;
     }
-    updateTaskSummary(prompt, payload);
+    bucket.taskId = accepted.task_id;
+    bucket.status = accepted.status || 'queued';
+    updateSessionUi();
+    syncComposerLock();
+    refreshSessionIndicator(sessionId);
+    watchTask(sessionId, accepted.task_id);
+  } catch (error) {
+    finishTurn(sessionId, failurePayload(error));
+  } finally {
+    if (state.sessionId === sessionId) els.promptInput.focus();
+  }
+}
+
+// 任务事件流：先回放再实时，断线由 EventSource 自己带 Last-Event-ID 重连
+function watchTask(sessionId, taskId) {
+  const bucket = bucketFor(sessionId);
+  if (!bucket || !taskId || typeof EventSource === 'undefined') return;
+  if (bucket.stream && bucket.stream.taskId === taskId) return;
+  closeTaskStream(bucket);
+  const source = new EventSource(`/tasks/${encodeURIComponent(taskId)}/events`);
+  bucket.stream = { taskId, source };
+  const parse = (event) => {
+    try { return JSON.parse(event.data); } catch { return null; }
+  };
+  source.addEventListener('status', (event) => {
+    const data = parse(event);
+    if (data?.status) applyTaskStatus(sessionId, taskId, data.status);
+  });
+  source.addEventListener('answer', (event) => {
+    const data = parse(event);
+    if (data?.data) finishTurn(sessionId, data.data);
+  });
+  source.addEventListener('error', (event) => {
+    // 没有 data 的是传输层错误，交给 EventSource 自动重连
+    const data = event?.data ? parse(event) : null;
+    if (data) finishTurn(sessionId, failurePayload(data));
+  });
+  source.addEventListener('done', (event) => {
+    const data = parse(event);
+    finishTurnIfPending(sessionId, data?.status || 'completed');
+    closeTaskStream(bucket);
+  });
+}
+
+function closeTaskStream(bucket) {
+  if (!bucket?.stream) return;
+  bucket.stream.source.close();
+  bucket.stream = null;
+}
+
+function resumeBucketTask(sessionId) {
+  const bucket = state.buckets.get(sessionId);
+  if (!bucket || !bucket.taskId || !isSessionBusy(bucket)) return;
+  if (!bucket.messages.some((message) => message.loading)) {
+    bucket.messages.push({ role: 'assistant', loading: true, startedAt: new Date().toISOString() });
+  }
+  watchTask(sessionId, bucket.taskId);
+}
+
+function applyTaskStatus(sessionId, taskId, status) {
+  const bucket = bucketFor(sessionId);
+  if (!bucket) return;
+  bucket.taskId = taskId;
+  bucket.status = status;
+  refreshSessionIndicator(sessionId);
+  if (state.sessionId === sessionId) {
+    updateSessionUi();
+    syncComposerLock();
+  }
+}
+
+function finishTurn(sessionId, payload) {
+  const bucket = bucketFor(sessionId);
+  if (!bucket) return;
+  const answer = payload && typeof payload === 'object' ? payload : {};
+  bucket.messages = bucket.messages.filter((message) => !message.loading);
+  bucket.latestPayload = answer;
+  bucket.taskId = answer.task_id || bucket.taskId;
+  bucket.status = answer.status || 'completed';
+  bucket.messages.push({
+    role: 'assistant',
+    payload: answer,
+    taskId: bucket.taskId || '',
+    completedAt: new Date().toISOString(),
+  });
+  closeTaskStream(bucket);
+  if (state.sessionId === sessionId) {
     renderMessages();
     renderInspector();
     renderTraceEmpty();
     updateContextAndStatus();
     if (state.activeTab === 'trace') setInspectorTab('evidence');
-  } catch (error) {
-    state.messages = state.messages.filter((message) => !message.loading);
-    const payload = {
-      status: 'failed',
-      answer: null,
-      answer_status: 'failed',
-      citations: [],
-      evidence: [],
-      artifacts: [],
-      errors: [{ code: error.code || 'ERROR', message: error.message || tr('app.message.requestFailed'), retryable: Boolean(error.retryable) }],
-    };
-    state.latestPayload = payload;
-    state.messages.push({
-      role: 'assistant',
-      payload,
-      taskId: state.taskId || '',
-      completedAt: new Date().toISOString(),
-    });
-    updateTaskSummary(prompt, payload);
-    renderMessages();
-    renderInspector();
-    updateContextAndStatus();
-  } finally {
-    state.busy = false;
-    setBusy(false);
-    await loadSessions({ quiet: true });
-    renderSessionHistory();
+    updateSessionUi();
+    syncComposerLock();
     els.promptInput.focus();
+  } else {
+    bucket.unread = true;
+    refreshSessionIndicator(sessionId);
+  }
+  refreshTaskState(sessionId, bucket.taskId);
+  loadSessions({ quiet: true });
+}
+
+// 事件流结束时兜底：没有 answer 事件（取消/失败/历史任务）也要把占位气泡收掉
+function finishTurnIfPending(sessionId, status) {
+  const bucket = bucketFor(sessionId);
+  if (!bucket) return;
+  if (!bucket.messages.some((message) => message.loading)) {
+    bucket.status = status;
+    refreshSessionIndicator(sessionId);
+    if (state.sessionId === sessionId) {
+      updateSessionUi();
+      syncComposerLock();
+    }
+    return;
+  }
+  const cancelled = status === 'cancelled';
+  finishTurn(sessionId, {
+    task_id: bucket.taskId || '',
+    status: 'failed',
+    answer: null,
+    answer_status: 'failed',
+    citations: [],
+    evidence: [],
+    artifacts: [],
+    errors: [{
+      code: cancelled ? 'TASK_CANCELLED' : 'TASK_FAILED',
+      message: cancelled ? tr('app.task.cancelled') : tr('app.message.requestFailed'),
+      retryable: false,
+    }],
+    clarification_needed: null,
+  });
+}
+
+async function refreshTaskState(sessionId, taskId) {
+  if (!taskId) return;
+  try {
+    const task = await requestJSON(`/tasks/${encodeURIComponent(taskId)}`);
+    const bucket = state.buckets.get(sessionId);
+    if (!bucket || bucket.taskId !== taskId) return;
+    bucket.taskState = task;
+    if (state.sessionId === sessionId) renderInspector();
+  } catch {
+    // 任务详情只是补充信息，取不到就保留已有内容
+  }
+}
+
+async function cancelTask(taskId) {
+  if (!taskId) return null;
+  try {
+    const payload = await requestJSON(`/tasks/${encodeURIComponent(taskId)}/cancel`, { method: 'POST' });
+    return payload?.status || null;
+  } catch {
+    return null;
   }
 }
 
 async function loadTrace() {
-  if (!state.taskId) {
+  const taskId = activeTaskId();
+  const sessionId = state.sessionId;
+  if (!taskId) {
     showToast(tr('app.trace.needSearch'));
     return;
   }
@@ -1833,10 +2099,15 @@ async function loadTrace() {
     };
   }
   try {
-    state.trace = await requestJSON(`/tasks/${encodeURIComponent(state.taskId)}/trace`);
+    const trace = await requestJSON(`/tasks/${encodeURIComponent(taskId)}/trace`);
+    // 期间切换了会话就只缓存到原会话，不要画到当前面板上
+    const bucket = state.buckets.get(sessionId);
+    if (bucket) bucket.trace = trace;
+    if (state.sessionId !== sessionId) return;
     renderTrace();
     setInspectorTab('trace');
   } catch (error) {
+    if (state.sessionId !== sessionId) return;
     if (unlockButton) unlockButton(tr('app.trace.refresh'));
     showToast(tr('app.trace.loadFailed', { code: error.code || 'ERROR', message: error.message }));
   }
@@ -1918,7 +2189,6 @@ function bindEvents() {
   els.menuToggleLeft.addEventListener('click', () => { closeMenus(); setPaneCollapsed('left', !els.appWindow.classList.contains('left-collapsed')); });
   els.menuToggleRight.addEventListener('click', () => { closeMenus(); setPaneCollapsed('right', !els.appWindow.classList.contains('right-collapsed')); });
   els.menuFocusInput.addEventListener('click', () => { closeMenus(); els.promptInput.focus(); });
-  els.menuAbout.addEventListener('click', () => { closeMenus(); showToast(tr('app.toast.about')); });
   els.collapseLeft.addEventListener('click', () => setPaneCollapsed('left', true));
   els.restoreLeft.addEventListener('click', () => setPaneCollapsed('left', false));
   els.collapseRight.addEventListener('click', () => setPaneCollapsed('right', true));
@@ -1926,7 +2196,7 @@ function bindEvents() {
   els.evidenceTab.addEventListener('click', () => setInspectorTab('evidence'));
   els.traceTab.addEventListener('click', () => {
     setInspectorTab('trace');
-    if (state.taskId && !state.trace) loadTrace();
+    if (activeTaskId() && !activeTrace()) loadTrace();
   });
 
   setupSettingsPage();

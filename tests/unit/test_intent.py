@@ -5,6 +5,7 @@ import pytest
 from pydantic import BaseModel
 
 from bioinsight.agent.intent import IntentParser, ParsedIntent
+from bioinsight.domain.enums import SequenceType
 from bioinsight.llm.schemas import LLMMessage, LLMResult, TokenUsage
 
 
@@ -181,3 +182,119 @@ async def test_vague_gene_reference_requires_clarification() -> None:
     assert intent.entities.unresolved_reference == "这个基因"
     assert intent.clarification_needed is not None
     assert "哪个基因" in intent.clarification_needed
+
+
+@pytest.mark.asyncio
+async def test_explicit_pmid_is_extracted_even_when_model_omits_it() -> None:
+    gateway = FakeGateway(
+        payload(
+            user_intent="literature_search",
+            entities={"literature_query": "PMID 41272918的文献摘要是什么"},
+        )
+    )
+    parser = IntentParser(gateway)  # type: ignore[arg-type]
+
+    intent = await parser.parse(
+        task_id="task-pmid",
+        user_message="PMID 41272918的文献摘要是什么",
+    )
+
+    assert intent.entities.pmid == "41272918"
+
+
+@pytest.mark.asyncio
+async def test_explicit_pmid_supports_full_width_colon() -> None:
+    gateway = FakeGateway(
+        payload(
+            user_intent="literature_search",
+            entities={"literature_query": "这篇文献的摘要"},
+        )
+    )
+    parser = IntentParser(gateway)  # type: ignore[arg-type]
+
+    intent = await parser.parse(
+        task_id="task-pmid-cjk",
+        user_message="PMID：41272918 的文献摘要是什么",
+    )
+
+    assert intent.entities.pmid == "41272918"
+
+
+@pytest.mark.asyncio
+async def test_genomic_wording_overrides_model_sequence_type() -> None:
+    """原文明确写了"基因组"，即使模型给了 cdna 也要纠正。"""
+
+    gateway = FakeGateway(
+        payload(
+            user_intent="sequence_retrieval",
+            entities={
+                "gene_symbol": "TP53",
+                "species": "human",
+                "sequence_type": "cdna",
+            },
+        )
+    )
+    parser = IntentParser(gateway)  # type: ignore[arg-type]
+
+    intent = await parser.parse(
+        task_id="task-genomic",
+        user_message="获取人类 TP53 的基因组序列",
+    )
+
+    assert intent.entities.sequence_type is SequenceType.GENOMIC
+
+
+@pytest.mark.asyncio
+async def test_protein_wording_fills_missing_sequence_type() -> None:
+    gateway = FakeGateway(
+        payload(
+            user_intent="sequence_retrieval",
+            entities={"gene_symbol": "TP53", "species": "human"},
+        )
+    )
+    parser = IntentParser(gateway)  # type: ignore[arg-type]
+
+    intent = await parser.parse(
+        task_id="task-protein",
+        user_message="给我 TP53 的氨基酸序列",
+    )
+
+    assert intent.entities.sequence_type is SequenceType.PROTEIN
+
+
+@pytest.mark.asyncio
+async def test_explicit_pmid_supports_chinese_connector() -> None:
+    """「PMID为X」「PMID是X」与「PMID X」等价。"""
+
+    gateway = FakeGateway(
+        payload(
+            user_intent="literature_search",
+            entities={"literature_query": "翻译摘要"},
+        )
+    )
+    parser = IntentParser(gateway)  # type: ignore[arg-type]
+
+    intent = await parser.parse(
+        task_id="task-pmid-connector",
+        user_message="把PMID为42196600的文献的摘要翻译成中文。",
+    )
+
+    assert intent.entities.pmid == "42196600"
+
+
+@pytest.mark.asyncio
+async def test_model_provided_pmid_is_kept() -> None:
+    gateway = FakeGateway(
+        payload(
+            user_intent="literature_search",
+            entities={"pmid": "11111111"},
+        )
+    )
+    parser = IntentParser(gateway)  # type: ignore[arg-type]
+
+    intent = await parser.parse(
+        task_id="task-pmid-keep",
+        user_message="PMID 41272918的文献摘要是什么",
+    )
+
+    assert intent.entities.pmid == "11111111"

@@ -12,6 +12,8 @@ __pycache__/
 .python/
 .data/
 data/*.db
+data/*.db-shm
+data/*.db-wal
 logs/
 .streamlit/secrets.toml
 .idea/

@@ -79,6 +79,20 @@ class APIErrorDetail(APIModel):
     suggestions: list[str] = Field(default_factory=list)
 
 
+class TurnAccepted(APIModel):
+    """Submit result; the answer itself arrives on the task event stream."""
+
+    session_id: str = Field(min_length=1)
+    task_id: str = Field(min_length=1)
+    status: TaskStatus
+    client_message_id: str | None = None
+
+
+class TurnCancelResponse(APIModel):
+    task_id: str = Field(min_length=1)
+    status: TaskStatus
+
+
 class ErrorResponse(APIModel):
     error: APIErrorDetail
 

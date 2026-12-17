@@ -1,7 +1,8 @@
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -12,7 +13,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from bioinsight.agent.answers import AnswerComposer
 from bioinsight.agent.runtime import AgentRuntime
-from bioinsight.api.routes import router
+from bioinsight.agent.task_manager import TaskJob, TaskManager
+from bioinsight.api.routes import router, run_turn_task
 from bioinsight.api.schemas import APIErrorDetail, ErrorResponse
 from bioinsight.api.settings_routes import router as settings_router
 from bioinsight.config import Settings, get_settings
@@ -48,6 +50,7 @@ class AppServices:
     artifact_repository: SessionArtifactRepository
     artifact_store: ArtifactStore
     session_factory: sessionmaker[Session]
+    task_manager: TaskManager | None = None
 
 
 def _build_agent_stack(
@@ -75,7 +78,10 @@ def _build_agent_stack(
         tool_call_repository=tool_call_repository,
         session_repository=session_repository,
     )
-    return runtime, AnswerComposer(gateway)
+    return runtime, AnswerComposer(
+        gateway,
+        evidence_max_age_days=settings.evidence_max_age_days,
+    )
 
 
 def build_app_services(settings: Settings | None = None) -> AppServices:
@@ -108,6 +114,11 @@ def build_app_services(settings: Settings | None = None) -> AppServices:
         artifact_repository=artifact_repository,
         artifact_store=artifact_store,
         session_factory=session_factory,
+        task_manager=TaskManager(
+            task_repository=task_repository,
+            session_repository=session_repository,
+            max_concurrency=configured.agent_max_concurrent_tasks,
+        ),
     )
 
 
@@ -152,9 +163,12 @@ async def close_app_services(services: AppServices) -> None:
 def create_app(services: AppServices | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        manager = _install_task_manager(application)
+        await manager.startup()
         try:
             yield
         finally:
+            await manager.shutdown()
             await close_app_services(application.state.services)
 
     app = FastAPI(
@@ -259,6 +273,30 @@ def create_app(services: AppServices | None = None) -> FastAPI:
         )
 
     return app
+
+
+def _install_task_manager(app: FastAPI) -> TaskManager:
+    """Attach the turn runner to the singleton task manager of this process."""
+
+    services = app.state.services
+    manager = services.task_manager
+    if manager is None:
+        manager = TaskManager(
+            task_repository=services.task_repository,
+            session_repository=services.session_repository,
+            max_concurrency=services.settings.agent_max_concurrent_tasks,
+        )
+        services.task_manager = manager
+
+    async def runner(
+        job: TaskJob,
+        emit: Callable[[dict[str, Any]], Awaitable[None]],
+    ) -> dict[str, Any]:
+        # 每次执行都读当前的 services，热更新后排队中的任务自动用上新配置
+        return await run_turn_task(app.state.services, job, emit)
+
+    manager.bind_runner(runner)
+    return manager
 
 
 def _error_response(*, status_code: int, error: APIErrorDetail) -> JSONResponse:
